@@ -54,7 +54,7 @@
 // ============================================================================
 
 import { MODULE } from './const.js';
-import { getBlacksmith, getTransferBlocker, showSquireToast } from './helpers.js';
+import { getBlacksmith, getTransferBlocker, showSquireToast, moveItem } from './helpers.js';
 import { transferFailed, name, sentence } from './manager-cards.js';
 
 /** Op names. Module-prefixed, as `gmRequest` requires. */
@@ -151,22 +151,25 @@ async function performTransfer({ sourceActor, targetActor, itemId, quantity, ite
         return { ok: false, code: 'NOT_ENOUGH', available };
     }
 
-    const itemData = sourceItem.toObject();
-    if (stackable) itemData.system.quantity = wanted;
-
-    const [created] = await targetActor.createEmbeddedDocuments('Item', [itemData]);
-
-    if (stackable && wanted < available) {
-        await sourceItem.update({ 'system.quantity': available - wanted });
-    } else {
-        await sourceItem.delete();
+    // The checks above give the card its wording; Blacksmith repeats the ones
+    // that matter inside its lock, so a stack spent between here and the write
+    // is still refused rather than duplicated.
+    const moved = await moveItem({ sourceActor, targetActor, itemId: sourceItem.id, quantity: wanted });
+    if (!moved?.ok) {
+        await transferFailed({
+            reason: sentence(name(sourceItem.name),
+                             ` could not be moved (${moved?.code ?? 'unknown error'}).`),
+            speaker: { alias: 'System' },
+            whisper: interestedUsers(sourceActor, targetActor, user)
+        });
+        return { ok: false, code: 'MOVE_FAILED' };
     }
 
     // So the receiving tray can mark it new.
     const panels = game.modules.get(MODULE.ID)?.api?.PanelManager;
-    if (panels && created) panels.newlyAddedItems.set(created.id, Date.now());
+    if (panels && moved.targetItemId) panels.newlyAddedItems.set(moved.targetItemId, Date.now());
 
-    return { ok: true, itemId: created?.id };
+    return { ok: true, itemId: moved.targetItemId };
 }
 
 /**
@@ -343,7 +346,7 @@ const REASONS = {
 };
 
 /** Failures the handler already whispered as a card do not also need a toast. */
-const REPORTED_IN_CHAT = ['NO_ITEM', 'PACKED_CONTAINER', 'NOT_ENOUGH'];
+const REPORTED_IN_CHAT = ['NO_ITEM', 'PACKED_CONTAINER', 'NOT_ENOUGH', 'MOVE_FAILED'];
 
 async function ask(op, payload, { itemName, quiet = false } = {}) {
     const blacksmith = getBlacksmith();

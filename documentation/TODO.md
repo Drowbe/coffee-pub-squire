@@ -6,8 +6,8 @@
 |------|----------|-----|--------|
 | Migrate remaining legacy V1 `Application` windows to the Blacksmith window framework | **Critical** | M | Done (13.3.19) |
 | v14/v15 readiness: migrate remaining V1 Dialog call sites to Blacksmith `api.dialog` | High | M | Done (13.3.19) |
-| Migrate the four hand-rolled item-transfer copies to Blacksmith `api.inventory` | High | M | Open |
-| Pressure-test the transfer flow end to end after the chat card migration (player → GM approval → receiver accept) | **Critical** | S | Open |
+| Migrate item mutation to Blacksmith `api.inventory`. **Transfers done (unreleased)**: every move goes through `moveItem` in `helpers.js` → `transferItem`, and the two panel copies of `_completeItemTransfer` are deleted. **Still open**: `ItemAcquisition._performAdd` creates by hand and should become `grantItem` | High | S | Partial |
+| Pressure-test the transfer flow end to end after the chat card migration (player → GM approval → receiver accept). Now also: the `transferItem` migration (a stack merging on arrival), **Send to → party** as a player who does NOT own the party actor (GM give op) and as a GM (direct), and the Transfer Complete card on the give path, which never posted before | **Critical** | S | Open |
 | GM-mediated item transfers moved off the unauthenticated socketlib op onto `blacksmith.gmRequest`, which hands the handler a caller identity Foundry supplied and the client could not choose. Four ops in `manager-transfer-request.js` -- give, offer, accept, withdraw -- and every uuid re-resolved against the verified user. **Two authorization rules, not one**, because two different people start a transfer: GIVING requires owning the source, and ACCEPTING cannot, since the receiver owns the target and not the source. So an offer is RECORDED on the source actor when the request is made -- the one place in this exchange a receiver cannot write -- and the accept handler validates against it and takes the quantity FROM it rather than from the payload, so accepting an offer of one arrow cannot move the quiver. The chat message and a target-actor flag were both weighed as records and rejected: players may create chat messages with arbitrary flags, and the receiver owns the target. Deleted with it: `handleTransferRequest`, `processTransferResponse` and `setTransferRequestFlag`, all dead, and with them the module's only player-directed socket call | **Critical** | M | Done (unreleased) |
 | The remaining TEN socketlib ops moved to `gmRequest`, and **socketlib is no longer a dependency** -- gone from `module.json`, from the README and from the setup guide. Six card writers collapsed into ONE op with a whitelisted dispatch (`manager-gm-cards.js`), because they were the same op differing only in which builder they called; `retireCard` and `deleteWaitingCard` keep their own, since they take a message rather than a card. The cleanup approval was RESTRUCTURED rather than ported: `cleanupRequestResolved` pushed GM-to-player and `gmRequest` has no player-directed form by design, but it only existed because the request was fire-and-forget -- `request()` returns the handler's value, so the approval window now resolves a promise the asker is already awaiting and the push is gone. Deleted with it: the whole `socketlib.ready` block, `socket.close()`, and eight now-unused imports in `squire.js` | High | M | Done (unreleased) |
 | Migrate chat cards to the Blacksmith Chat Cards API | High | L | Done (13.11.0) |
@@ -27,7 +27,7 @@
 | `PanelManager`: static-vs-instance state is unresolved; it's what let `element` go unassigned | Medium | M | Open |
 | Code cleanup: remove legacy fix code | Low | M | Open |
 | Modularize `manager-panel.js` | Low | L | Open |
-| Party transfer refactor follow-up (`panel-party.js` vs `TransferUtils`) | Low | M | Open |
+| Party transfer refactor follow-up (`panel-party.js` vs `TransferUtils`). The panel's own `_executeTransferWithPermissions` and `_completeItemTransfer` are gone; what remains is its drop handler building the offer flow inline instead of calling `TransferUtils.executeTransfer` | Low | M | Partial |
 | Break `HandleManager` ↔ `PanelManager` circular import | Low | M | Open |
 | Remove jQuery detection where DOM is native-only | Low | S | Open |
 | Investigate expand animation (slide vs fade regression) | Medium | S | Open |
@@ -114,11 +114,11 @@
 - [ ] **Migrate item mutation to Blacksmith `api.inventory`.** Unblocked since 2026-08-08: the API
   shipped with `transferItem`, `transferItems`, `grantItem`, `grantItems`, currency, `stack: 'merge'`
   by default, `ignoreFlags`, and a `flags` parameter so arrival flags ride the create.
-  - Four copies of `_completeItemTransfer` collapse into `transferItem` calls — `transfer-utils.js`,
-    `panel-party.js`, `manager-panel.js`, and the `squire.js` socket handler. The four drop-create
-    sites become `grantItem`.
-  - Pass `ignoreFlags: ['coffee-pub-squire.isNew']`, and `flags` for `isNew`, on every call. The
-    quantity re-checks in the three copies become redundant. `isNew` is the only per-ITEM flag
+  - **Transfers: done (unreleased).** `moveItem()` in `helpers.js` is the only mutation, called by
+    `TransferUtils._completeItemTransfer` and the GM-side `performTransfer`. The panel copies are gone.
+  - **Still open:** `ItemAcquisition._performAdd` becomes `grantItem`. Arrivals are still marked through
+    the `newlyAddedItems` map, not an `isNew` flag on the create, the same as before the migration.
+  - Pass `ignoreFlags: ['coffee-pub-squire.isNew']` on every call (`moveItem` does). `isNew` is the only per-ITEM flag
     Squire writes, so it is the only one that can affect merge identity — handle membership lives
     in the actor flag `favoriteHandle`, which items know nothing about.
   - The container guard in `getTransferBlocker()` **stays**: it puts the refusal in front of the
@@ -227,7 +227,7 @@
 
 - [ ] **PLANNED** Modularize manager-panel.js (too large, not modular enough)
 
-- [ ] **PLANNED** Revisit party transfer refactor goals (`panel-party.js`) now that `TransferUtils` handles most workflows; decide what parts of the old plan still add value
+- [ ] **PLANNED** Revisit party transfer refactor goals (`panel-party.js`). Its private transfer methods are deleted; what's left is the inline offer flow in its drop handler, which duplicates `TransferUtils.executeTransfer`
 
 - [ ] **PLANNED** Break the `HandleManager` ↔ `PanelManager` circular import by passing required data via constructors or shared context
 

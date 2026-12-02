@@ -25,7 +25,7 @@
 // ============================================================================
 
 import { MODULE } from './const.js';
-import { getBlacksmith, isContainerItem, getContainedItems, showSquireToast } from './helpers.js';
+import { getBlacksmith, isContainerItem, getContainedItems, showSquireToast, getPartyActor } from './helpers.js';
 // A CYCLE, and a deliberate one: panel-favorites.js imports `buildItemMenu`
 // from here so its own right-click menu can begin with the shared entries.
 //
@@ -88,14 +88,18 @@ function containerOptions(actor, item) {
  *
  * The same route the send-to glyph used, lifted out of the two panels that had
  * a copy each so the menu does not become a third.
+ *
+ * With a `recipient` the tool skips the picker and asks only how many — the
+ * party entry, where the destination is already chosen.
  */
-async function sendItem(actor, item) {
+async function sendItem(actor, item, recipient = null) {
     const { openItemTransferTool } = await import('./window-transfer-tool.js');
     const { TransferUtils } = await import('./transfer-utils.js');
 
     await openItemTransferTool({
         item,
         sourceActor: actor,
+        targetActor: recipient,
         onSubmit: async ({ targetActor, quantity }) => {
             // Re-read rather than trusting the item captured when the menu
             // opened: a menu can sit open while something else moves the item.
@@ -256,6 +260,19 @@ export function buildItemMenu(actor, item) {
             icon: 'fa-solid fa-user',
             callback: () => sendItem(actor, item)
         });
+
+        // The party's shared stash, by the name the table gave it. Named
+        // rather than "The party" because the GM may run more than one group
+        // actor, and only the primary one is offered here. Absent when no
+        // primary party is set, and from the party's own menu.
+        const party = getPartyActor();
+        if (party && party.uuid !== actor.uuid) {
+            destinations.push({
+                name: party.name,
+                icon: 'fa-solid fa-users',
+                callback: () => sendItem(actor, item, party)
+            });
+        }
     }
     destinations.push({
         name: 'The chat',

@@ -1,5 +1,5 @@
 import { MODULE } from './const.js';
-import { getTokenDisplayName, renderTemplate } from './helpers.js';
+import { getTokenDisplayName, renderTemplate, isGroupActor } from './helpers.js';
 
 function getBlacksmith() {
     return globalThis.game?.modules?.get?.('coffee-pub-blacksmith')?.api ?? null;
@@ -43,6 +43,13 @@ function uniqueTokensByActor(tokens = []) {
     });
 }
 
+/** What a recipient is, as the row under its name says it. */
+function recipientTypeLabel(actor) {
+    if (isGroupActor(actor)) return 'Party';
+    if (actor?.type === 'character') return 'Character';
+    return actor?.type === 'npc' ? 'NPC' : 'Monster';
+}
+
 function actorRecipients(sourceActor) {
     const canReceive = (actor) => game.user.isGM
         ? ['character', 'npc', 'monster'].includes(actor.type)
@@ -82,7 +89,7 @@ function actorRecipients(sourceActor) {
             uuid: actor.uuid,
             name: getTokenDisplayName(token, actor),
             img: token.document?.texture?.src || actor.img || DEFAULT_IMAGE,
-            type: actor.type === 'character' ? 'Character' : (actor.type === 'npc' ? 'NPC' : 'Monster'),
+            type: recipientTypeLabel(actor),
             group: isParty(actor) ? 'Party' : 'NPCs',
             disabled: isSource,
             disabledReason: isSource ? 'Cannot transfer an item to its source.' : '',
@@ -247,7 +254,7 @@ export class TransferToolWindow extends BlacksmithToolWindowBaseV2 {
             ? {
                 name: this.targetActor.name,
                 img: this.targetActor.img || DEFAULT_IMAGE,
-                type: this.targetActor.type === 'character' ? 'Character' : 'NPC'
+                type: recipientTypeLabel(this.targetActor)
             }
             : null;
         const bodyContent = await renderTemplate(TRANSFER_TOOL_TEMPLATE, {

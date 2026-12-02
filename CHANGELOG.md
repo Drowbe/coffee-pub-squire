@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 
 
+## [Unreleased]
+
+### Added
+
+- **Items can be sent to the party's shared stash.** The row menu's **Send to** flyout gains an entry named for the party (e.g. **Elegant Eight**), next to "A character…" and "The chat". It opens the transfer window with the party already chosen, so all it asks is how many. The party is dnd5e's Primary Party, resolved through Blacksmith's `api.party.actor()`; with none set, the entry isn't shown.
+  - **A party has nobody to accept a handover**, so a send to it skips the offer-and-accept exchange a character gets. If you can write to the party actor it moves at once; otherwise the GM moves it for you, checking only that the item is yours to give. Players usually don't own the party actor, so for most tables that is the GM route. `transfersGMApproves` does not apply to it.
+  - The transfer window labels the party's row **Party** rather than calling it an NPC.
+
+### Changed
+
+- **Every item transfer now ends in Blacksmith's `inventory.transferItem`, and stacks merge.** Sending 10 arrows to someone who already has 18 leaves one row of 28 rather than two rows of Arrows. Blacksmith locks both actors, re-checks the quantity against the live item at the moment of writing, and rolls back if the source can't be reduced. Squire still owns everything around the move: who may ask, the windows, the cards.
+  - The move used to exist three times, as `_completeItemTransfer` on the transfer utilities, the panel manager and the party panel, plus the GM-side copy. The two panel copies are gone. They now go through `TransferUtils.executeTransferWithPermissions`, and every move goes through one `moveItem` helper.
+
+### Fixed
+
+- **A give that went through the GM posted no card.** When a player dropped an item on someone they didn't own and the GM carried it out, the item moved and nobody was told. The Transfer Complete card now goes out on that path too.
+
 ## [14.0.2]
 
 ### Changed

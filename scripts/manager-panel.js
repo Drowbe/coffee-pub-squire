@@ -1,10 +1,10 @@
 import { MODULE, TEMPLATES, CSS_CLASSES, SQUIRE, getHandleWidth } from './const.js';
 import { getTransferBlocker, renderTemplate, getCampaignContext, resolveDroppedItem, showSquireToast, getActorDisplayName, isGMOrPartyLeader, setRowFilter, isRowVisible} from './helpers.js';
 import {
-    transferRequestSender, transferRequestGMApproval, transferRequestReceiver,
-    transferComplete
+    transferRequestSender, transferRequestGMApproval, transferRequestReceiver
 } from './manager-cards.js';
 import { offerItemTransfer } from './manager-transfer-request.js';
+import { TransferUtils } from './transfer-utils.js';
 import { postGmCard } from './manager-gm-cards.js';
 import { ItemAcquisition } from './utility-item-acquisition.js';
 import { CharacterPanel } from './panel-character.js';
@@ -1319,7 +1319,7 @@ export class PanelManager {
                                 // Do not execute transfer yet - wait for button clicks
                                 return;
                             } else {
-                                await this._completeItemTransfer(sourceActor, actor, sourceItem, selectedQuantity, hasQuantity);
+                                await TransferUtils.executeTransferWithPermissions(sourceActor, actor, sourceItem, selectedQuantity, hasQuantity);
                                 return;
                             }
                         } else {
@@ -1658,99 +1658,6 @@ export class PanelManager {
         
         // Also update the static Map for backward compatibility
         PanelManager.newlyAddedItems.delete(itemId);
-    }
-
-    // Add this new method to complete an item transfer between actors
-    async _completeItemTransfer(sourceActor, targetActor, sourceItem, quantityToTransfer, hasQuantity) {
-        // Container guard at the mutation, not only at the drop handlers.
-        // Entry-point checks are for giving a good message early; this is the
-        // one that cannot be routed around, whichever path got here.
-        const packed = getTransferBlocker(sourceItem, sourceActor);
-        if (packed) {
-            showSquireToast('Unpack it first', {
-                subtitle: packed.message,
-                icon: 'fa-solid fa-box-open',
-                color: '#e0a53c'
-            });
-            return false;
-        }
-
-        // The quantity was chosen in a client-side dialog and can be stale by the
-        // time it reaches the mutation — the stack may have been spent, sold, or
-        // partly handed to someone else since. Unchecked, the create below mints
-        // the full requested amount while the delete below removes the source
-        // stack, turning a stale client value into duplicated items.
-        const available = sourceItem.system?.quantity ?? 1;
-        if (quantityToTransfer > available) {
-            showSquireToast('Not enough left', {
-                subtitle: `${getActorDisplayName(sourceActor)} has only ${available} ${sourceItem.name}.`,
-                icon: 'fa-solid fa-triangle-exclamation',
-                color: '#e05c3c'
-            });
-            return false;
-        }
-
-        // Create a copy of the item data to transfer
-        const transferData = sourceItem.toObject();
-        if (hasQuantity) {
-            transferData.system.quantity = quantityToTransfer;
-        }
-        const transferredItem = await targetActor.createEmbeddedDocuments('Item', [transferData]);
-        if (hasQuantity && quantityToTransfer < sourceItem.system.quantity) {
-            await sourceItem.update({
-                'system.quantity': sourceItem.system.quantity - quantityToTransfer
-            });
-        } else {
-            await sourceItem.delete();
-        }
-        if (game.modules.get('coffee-pub-squire')?.api?.PanelManager) {
-            game.modules.get('coffee-pub-squire').api.PanelManager.newlyAddedItems.set(transferredItem[0].id, Date.now());
-        }
-        
-        // Create chat messages for direct transfer completion
-        try {
-            // One card, whispered to everyone involved.
-            //
-            // This used to send a "You sent…" card to the source's owners and a
-            // separate "You received…" card to the target's, plus a GM copy —
-            // up to three messages describing one event, and every GM saw all of
-            // them. The third-person wording reads correctly for all three
-            // audiences, so one message says the same thing once.
-            const sourceUsers = game.users.filter(user => sourceActor.ownership?.[user.id] >= CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER && user.active && !user.isGM);
-            const targetUsers = game.users.filter(user => targetActor.ownership?.[user.id] >= CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER && user.active && !user.isGM);
-            const gmUsers = game.users.filter(u => u.isGM);
-            const receiverIds = [...new Set([
-                ...sourceUsers.map(u => u.id),
-                ...targetUsers.map(u => u.id),
-                ...gmUsers.map(u => u.id)
-            ])];
-
-            const payload = {
-                sourceActorId: sourceActor.id,
-                sourceActorName: getActorDisplayName(sourceActor),
-                targetActorId: targetActor.id,
-                targetActorName: getActorDisplayName(targetActor),
-                itemId: sourceItem.id,
-                itemName: sourceItem.name,
-                quantity: quantityToTransfer,
-                hasQuantity: hasQuantity,
-                isPlural: quantityToTransfer > 1,
-                receiverIds
-            };
-
-            // A player cannot whisper on someone else's behalf, so a GM posts
-            // it. If no GM can answer, post what we can from here — it reaches
-            // only whoever is looking, which is better than silence.
-            if (!await postGmCard('transferComplete', payload)) {
-                await transferComplete({
-                    ...payload,
-                    speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
-                    whisper: receiverIds
-                });
-            }
-        } catch (error) {
-            console.error('Coffee Pub Squire | Error creating transfer complete chat message:', error);
-        }
     }
 
     /**

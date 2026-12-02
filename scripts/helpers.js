@@ -382,6 +382,61 @@ export function getPartyActors() {
   return game.actors.filter(actor => actor?.type === 'character' && actor?.hasPlayerOwner && !actor?.isToken);
 }
 
+/**
+ * The party's own group actor — dnd5e's Primary Party — or null.
+ *
+ * A different thing from `getPartyActors()`: that is the roster of members,
+ * this is the one actor that stands for all of them and holds the shared
+ * stash. Blacksmith resolves it so there is one answer to "which party"; do
+ * not look it up through dnd5e here.
+ *
+ * @returns {Actor|null}
+ */
+export function getPartyActor() {
+  return getBlacksmith()?.party?.actor?.() ?? null;
+}
+
+/** A dnd5e group actor: a party, or any other band that holds items for its members. */
+export function isGroupActor(actor) {
+  return actor?.type === 'group';
+}
+
+/**
+ * Item flags that say nothing about what the item IS, so they must never stop
+ * two stacks merging. Blacksmith treats any flag it is not told about as
+ * identity-bearing and fails toward a second row.
+ */
+const TRANSIENT_ITEM_FLAGS = Object.freeze([
+  `${MODULE.ID}.isNew`,
+  `${MODULE.ID}.isHandleFavorite`
+]);
+
+/**
+ * Move an item between two actors through Blacksmith's `inventory.transferItem`.
+ *
+ * The one mutation every item transfer ends in. Blacksmith locks both actors,
+ * re-checks the quantity against the live item, merges into a matching stack on
+ * the target, and rolls back if the source cannot be reduced. Squire keeps
+ * everything around it — who may ask, the dialogs, the cards.
+ *
+ * Writes to both actors on THIS client, so the caller must be able to update
+ * both: a direct transfer, or the GM-side op.
+ *
+ * @returns {Promise<{ok: boolean, code?: string, targetItemId?: string, merged?: boolean}>}
+ */
+export async function moveItem({ sourceActor, targetActor, itemId, quantity }) {
+  const inventory = getBlacksmith()?.inventory;
+  if (typeof inventory?.transferItem !== 'function') return { ok: false, code: 'NO_INVENTORY_API' };
+
+  return inventory.transferItem({
+    sourceActorUuid: sourceActor?.uuid,
+    targetActorUuid: targetActor?.uuid,
+    itemId,
+    quantity,
+    ignoreFlags: [...TRANSIENT_ITEM_FLAGS]
+  });
+}
+
 const HTML_ESCAPES = Object.freeze({
   '&': '&amp;',
   '<': '&lt;',
