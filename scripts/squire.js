@@ -118,6 +118,15 @@ Hooks.once('ready', async () => {
             );
         }
 
+        // The item and ammunition requests, for the same reason and on the same
+        // terms. Both used to whisper the GM a card with Approve/Deny on it,
+        // which a busy log swallowed; the GM now gets a dialog.
+        if (!CompendiumRequestUtils.registerRequestOp() || !StatblockUtility.registerRequestOp()) {
+            console.warn(
+                'Coffee Pub Squire | Item and ammunition requests are unavailable: this Blacksmith has no gmRequest API.'
+            );
+        }
+
         // The transfer ops, for the same reason and on the same terms. These
         // replaced a socketlib op that moved items as GM on the strength of a
         // payload nobody had checked the sender of.
@@ -379,18 +388,6 @@ Hooks.once('ready', async () => {
             }
         });
         
-        // Card buttons are no longer wired by walking the DOM on every chat
-        // render. Blacksmith resolves each button's handler from a registry at
-        // paint time, so these register once per client and cover every card
-        // already in the log as well as every card still to come.
-        //
-        // This also retires the last of the routing-through-PanelManager
-        // fragility: a GM answering a request needed no tray open, but the
-        // transfer buttons only worked when one happened to be.
-        PartyPanel.registerCardActions();
-        CompendiumRequestUtils.registerCardActions();
-        StatblockUtility.registerCardActions();
-
         // The two macros-panel hooks here existed only to re-apply Squire's own
         // hotbar-hiding style, which Blacksmith now owns exclusively.
 

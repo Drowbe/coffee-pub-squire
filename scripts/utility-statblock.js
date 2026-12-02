@@ -1,10 +1,24 @@
 import { MODULE } from './const.js';
 import { showSquireToast, getBlacksmith } from './helpers.js';
-import {
-    ammoRequest, ammoApproved, ammoDenied, ammoFailed,
-    retireCard, name, sentence
-} from './manager-cards.js';
-import { postGmCard } from './manager-gm-cards.js';
+import { ammoApproved, ammoDenied, ammoFailed, name, sentence } from './manager-cards.js';
+import { askGMToApprove, APPROVAL_TIMEOUT_MS } from './manager-gm-approval.js';
+
+/** The restock op. Module-prefixed, as `gmRequest` requires. */
+const OP_AMMO = `${MODULE.ID}.ammo-request`;
+
+/** Why a restock came back without ammunition, in words a player can act on. */
+const AMMO_REASONS = {
+    NO_ACTIVE_GM: 'No GM is online to approve it.',
+    NOT_YOURS: 'That character is not yours.',
+    NO_ACTOR: 'The character could not be found.',
+    NO_WEAPON: 'The weapon could not be found.',
+    NOT_NEEDED: 'It no longer needs restocking.',
+    ADD_FAILED: 'The ammunition could not be added.',
+    EXPIRED: 'The GM did not answer in time.',
+    TIMEOUT: 'The GM did not answer in time.',
+    UNKNOWN_OP: 'The GM is running an older version of Squire.',
+    IDENTITY_UNVERIFIED: 'Squire could not prove who was asking, so it did not ask.'
+};
 
 /**
  * Statblock usability checks and repairs.
@@ -43,6 +57,9 @@ export const STATBLOCK_ISSUES = {
     AMMO_EMPTY: 'ammo-empty',
     SPELL_SLOTS_MISSING: 'spell-slots-missing'
 };
+
+/** The repairs a restock request can ask for. Spell slots are a GM fix, never a request. */
+const AMMO_ISSUES = [STATBLOCK_ISSUES.AMMO_MISSING, STATBLOCK_ISSUES.AMMO_EMPTY];
 
 export class StatblockUtility {
 
@@ -515,164 +532,148 @@ export class StatblockUtility {
     }
 
     /**
-     * Ask the GM to restock. Mirrors the compendium add request, because it is
-     * the same decision wearing different clothes: whether this character may
-     * have this equipment now.
+     * Ask the GM to restock, and say what came back. Mirrors the item request,
+     * because it is the same decision wearing different clothes: whether this
+     * character may have this equipment now.
      *
-     * Sends the actor's UUID rather than its id — a token actor on a scene is
-     * not reachable through `game.actors.get()`.
+     * Sends the actor's uuid and the weapon's id only. The GM's client
+     * re-detects what the weapon needs rather than trusting this client's
+     * description of it.
+     *
+     * @returns {Promise<boolean>} whether the ammunition was added
      */
     static async requestRepair(actor, issue) {
-        if (issue.type !== STATBLOCK_ISSUES.AMMO_MISSING && issue.type !== STATBLOCK_ISSUES.AMMO_EMPTY) {
-            return false;
-        }
+        if (!AMMO_ISSUES.includes(issue?.type)) return false;
 
-
-        if (!game.users.some(user => user.isGM && user.active)) {
-            showSquireToast('No GM is online', {
-                subtitle: 'Restocking needs GM approval.',
+        const ammoLabel = this.getAmmoLabel(issue.ammoType);
+        const stackKey = `squire-ammo-request-${issue.itemId}`;
+        const blacksmith = getBlacksmith();
+        if (!blacksmith?.gmRequest?.request) {
+            showSquireToast('Cannot ask the GM', {
+                subtitle: 'Approval needs a newer Coffee Pub Blacksmith.',
                 icon: 'fa-solid fa-triangle-exclamation',
                 color: '#e05c3c'
             });
             return false;
         }
 
-        const ammoLabel = this.getAmmoLabel(issue.ammoType);
-        await postGmCard('ammoRequest', {
-            actorUuid: actor.uuid,
-            actorName: actor.name,
-            weaponId: issue.itemId,
-            weaponName: issue.itemName,
-            ammoType: issue.ammoType,
-            ammoItemId: issue.ammoItemId ?? null,
-            ammoLabel,
-            quantity: this.getAmmoQuantity(),
-            issueType: issue.type,
-            requesterId: game.user.id,
-            requesterName: game.user.name
+        showSquireToast(`Requested ${ammoLabel}`, {
+            subtitle: 'Waiting for the GM…',
+            icon: 'fa-solid fa-hourglass-half',
+            stackKey
         });
 
-        showSquireToast(`Requested ${ammoLabel}`, {
-            subtitle: 'Waiting for the GM.',
-            icon: 'fa-solid fa-hourglass-half',
-            stackKey: `squire-ammo-request-${issue.itemId}`
+        const result = await blacksmith.gmRequest.request(OP_AMMO, {
+            actorUuid: actor.uuid,
+            weaponId: issue.itemId
+        }, { timeout: APPROVAL_TIMEOUT_MS });
+
+        if (result?.ok && result.approved) {
+            showSquireToast(`Restocked ${ammoLabel}`, {
+                subtitle: 'The GM approved it.',
+                icon: 'fa-solid fa-circle-check',
+                stackKey
+            });
+            return true;
+        }
+
+        showSquireToast(ammoLabel, {
+            subtitle: result?.ok ? 'The GM did not approve this request.' : (AMMO_REASONS[result?.code] ?? 'The request failed.'),
+            icon: 'fa-solid fa-ban',
+            color: '#e05c3c',
+            stackKey
+        });
+        return false;
+    }
+
+    /**
+     * The GM's side of a restock. Registered on EVERY client, not only a GM's:
+     * any client can become the answering GM, and one that registered nothing
+     * answers UNKNOWN_OP.
+     */
+    static registerRequestOp() {
+        const blacksmith = getBlacksmith();
+        if (!blacksmith?.gmRequest?.registerOp) return false;
+
+        blacksmith.gmRequest.registerOp({
+            op: OP_AMMO,
+            module: MODULE.ID,
+            handler: (payload, user) => this._answerRestock(payload, user)
         });
         return true;
     }
 
-    /** GM side: put the request in front of every GM. */
-    static async createRequestChat(data) {
-        if (!game.user.isGM) return;
+    /**
+     * Ask, then carry out the GM's decision and record it.
+     *
+     * `payload` is untrusted; `user` is not. The actor is re-resolved and the
+     * weapon's needs re-detected here, both before asking and after.
+     */
+    static async _answerRestock(payload, user) {
+        const actor = await fromUuid(payload?.actorUuid);
+        if (!actor) return { ok: false, code: 'NO_ACTOR' };
+        if (!actor.testUserPermission(user, 'OWNER')) return { ok: false, code: 'NOT_YOURS' };
 
-        const gmIds = game.users.filter(user => user.isGM).map(user => user.id);
-        if (!gmIds.length) return;
+        const weapon = actor.items.get(payload?.weaponId);
+        if (!weapon) return { ok: false, code: 'NO_WEAPON' };
 
-        await ammoRequest({
-            ...data,
-            whisper: gmIds,
-            speaker: { alias: 'System' },
-            flags: { type: 'ammoRequest', data }
+        const needs = () => this.getWeaponIssues(actor, weapon)
+            .filter(issue => AMMO_ISSUES.includes(issue.type));
+        const [first] = needs();
+        if (!first) return { ok: false, code: 'NOT_NEEDED' };
+
+        const escape = foundry.utils.escapeHTML;
+        const ammoLabel = this.getAmmoLabel(first.ammoType);
+        const quantity = this.getAmmoQuantity();
+
+        const decision = await askGMToApprove({
+            title: 'Ammunition Request',
+            content: `<p><strong>${escape(actor.name)}</strong> is out of <strong>${escape(ammoLabel)}</strong> `
+                + `for <strong>${escape(weapon.name)}</strong>.</p><p>Approving adds ${quantity}.</p>`,
+            user
         });
-    }
+        if (decision === 'expired') return { ok: false, code: 'EXPIRED' };
 
-    /**
-     * Wire Approve/Deny. Registered once per client at startup rather than per
-     * rendered message: Blacksmith resolves the handler from its registry each
-     * time a card paints, so the buttons survive a reload and no listener can
-     * be attached twice.
-     */
-    static registerCardActions() {
-        const chatCards = getBlacksmith()?.chatCards;
-        if (!chatCards) return;
-
-        const resolve = (approved) => async ({ message }) => {
-            // Hiding a button is not authorisation — any client can fire an
-            // action whatever its copy of the card looks like.
-            if (!game.user.isGM) return;
-            const data = message?.flags?.[MODULE.ID]?.data ?? {};
-            await this.resolveRequest(data, approved, message);
-        };
-
-        chatCards.registerAction(MODULE.ID, 'ammo-approve', resolve(true));
-        chatCards.registerAction(MODULE.ID, 'ammo-deny', resolve(false));
-    }
-
-    /**
-     * Carry out the GM's decision and tell the player either way. The request
-     * card retires in place to a band naming the outcome, so the log keeps the
-     * decision rather than the card disappearing once it is answered.
-     */
-    static async resolveRequest(data, approved, message) {
-        const requester = game.users.get(data.requesterId);
-        const whisper = [data.requesterId, ...game.users.filter(u => u.isGM).map(u => u.id)]
-            .filter(Boolean);
+        const whisper = [user.id, ...game.users.filter(u => u.isGM).map(u => u.id)];
         const speaker = { alias: 'System' };
-
-        // The band the request card ends up wearing. Reassigned by whichever
-        // branch below actually runs, so the card and the outcome message can
-        // never disagree about what happened.
-        let verdict = { text: 'Approved', tone: 'positive', icon: 'fa-solid fa-circle-check' };
-        const failedBand = { text: 'Failed', tone: 'negative', icon: 'fa-solid fa-triangle-exclamation' };
-
-        const failed = async (reason) => {
-            verdict = failedBand;
+        const failed = async (reason, code) => {
             await ammoFailed({ reason, whisper, speaker });
+            return { ok: false, code };
         };
+
+        if (decision !== 'approved') {
+            await ammoDenied({ ammoLabel, whisper, speaker });
+            return { ok: true, approved: false };
+        }
 
         try {
-            if (!approved) {
-                verdict = { text: 'Denied', tone: 'negative', icon: 'fa-solid fa-circle-xmark' };
-                await ammoDenied({ ...data, whisper, speaker });
-                return;
+            // The dialog may have sat open while the character was reassigned,
+            // or while the player bought arrows.
+            if (!actor.testUserPermission(user, 'OWNER')) {
+                return failed(sentence(name(user.name), ' no longer owns ', name(actor.name),
+                                       ', so no ', name(ammoLabel), ' was added.'), 'NOT_YOURS');
             }
 
-            const actor = await fromUuid(data.actorUuid);
-            if (!actor) {
-                await failed(sentence(name(data.actorName), ' could not be found, so no ',
-                                      name(data.ammoLabel), ' was added.'));
-                return;
-            }
-
-            // The request may have outlived the ownership that justified it —
-            // a character reassigned between the click and the approval. The GM
-            // is approving "restock that player's character", not "write to
-            // whatever this actor is now".
-            if (requester && !actor.testUserPermission(requester, 'OWNER')) {
-                await failed(sentence(name(data.requesterName), ' no longer owns ',
-                                      name(data.actorName), ', so no ', name(data.ammoLabel),
-                                      ' was added.'));
-                return;
-            }
-
-            // Re-detected rather than trusted: the issue was described when the
-            // player clicked, and they may have bought arrows since.
-            const weapon = actor.items.get(data.weaponId);
-            const issues = weapon ? this.getWeaponIssues(actor, weapon) : [];
+            const issues = needs();
             if (!issues.length) {
-                await failed(sentence(name(data.actorName), ' no longer needs ',
-                                      name(data.ammoLabel), '.'));
-                return;
+                return failed(sentence(name(actor.name), ' no longer needs ', name(ammoLabel), '.'), 'NOT_NEEDED');
             }
 
             let applied = 0;
             for (const issue of issues) {
                 if (await this.fixIssue(actor, issue)) applied++;
             }
-
             if (!applied) {
-                await failed(sentence(name(data.ammoLabel), ' could not be added to ',
-                                      name(data.actorName), '.'));
-                return;
+                return failed(sentence(name(ammoLabel), ' could not be added to ', name(actor.name), '.'), 'ADD_FAILED');
             }
 
-            await ammoApproved({ ...data, whisper, speaker });
+            await ammoApproved({ actorName: actor.name, quantity, ammoLabel, whisper, speaker });
             await this.refreshPanels();
+            return { ok: true, approved: true };
         } catch (error) {
             console.error(`${MODULE.ID}: Failed to resolve ammo request:`, error);
-            await failed(sentence('Something went wrong adding ', name(data.ammoLabel),
-                                  ' to ', name(data.actorName), '.'));
-        } finally {
-            await retireCard(message, verdict);
+            return failed(sentence('Something went wrong adding ', name(ammoLabel),
+                                   ' to ', name(actor.name), '.'), 'ADD_FAILED');
         }
     }
 

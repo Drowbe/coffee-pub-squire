@@ -5,18 +5,17 @@
 | Item | Priority | LOE | Status |
 |------|----------|-----|--------|
 | Move `ItemAcquisition._performAdd` onto Blacksmith `inventory.grantItem` (the last hand-rolled item create; transfers already go through `transferItem`) | High | S | Open |
-| Pressure-test the transfer flow end to end after the chat card migration (player → GM approval → receiver accept). Now also: the `transferItem` migration (a stack merging on arrival), **Send to → party** as a player who does NOT own the party actor (GM give op) and as a GM (direct), and the Transfer Complete card on the give path, which never posted before | **Critical** | S | Open |
+| Pressure-test transfers in a live world, with two player clients. Nothing here has run in Foundry. **Hand-over**: player → GM Approve dialog → receiver Accept dialog → one record card; also Deny, Decline, a dialog left to time out (it should close itself), receiver offline (refused up front), receiver disconnecting mid-dialog, and an NPC target (the GM answers as receiver). **Give** into the party stash as a non-owner. **Direct** between two owned characters, including a stack merging on arrival. **Stacking**: two requests at once should cascade, not sit on top of each other | **Critical** | S | Open |
 | Confirm the cleanup preview against the next tagged Blacksmith. Audited: the only resolver call is `resolveMany` in `utility-cleanup.js`, reached from `CleanupWindow`, which a player can open on their own sheet. Once Blacksmith filters pack visibility inside the API a player's preview will offer fewer link candidates than a GM's — acceptable, because the write is never the player's: `openCleanupApproval` re-scans on the GM's client and `_narrowToRequest` filters that authoritative scan to the requested ids. Nothing to change unless the narrowed preview reads as broken in play | Medium | S | Open |
 | Learn from import corrections. Every dropdown a player changes in the import window is evidence that the automatic answer was wrong, and it is currently thrown away. Two uses, not one: an immediate per-world override keyed on `_stats.compendiumSource` (falling back to a normalised name for homebrew), and an aggregate handed to Blacksmith as the input for a better GENERAL rule. Only learn from an explicit change -- accepting a default is not evidence, the player may not have looked -- because the failure mode of learning is confidently wrong and sticky, where one misclick becomes permanent policy. **Split along the existing boundary**: LOCATION (back, neck, waist) is classification and belongs to Blacksmith's `equipLocations`, so corrections go to them rather than into a private table here, or Squire rebuilds the thing it deliberately gave away; SLOT within a location (sheath vs off-hand, ring1 vs ring2) is occupancy and is ours. That means the half Squire can build alone is the smaller half, so the location half needs raising with Blacksmith first. Tension to hold onto: a per-item learned table is a specific-items table, which is what "general rules, not specific items" ruled out -- the defensible difference is that written rules are guesses and a correction is ground truth, which only holds if the corrections feed a better rule rather than replacing one | Medium | L | Open |
 | A FULL-BODY image is a third character image, alongside portrait and token: a plain path in the `fullbody` module flag on the actor, readable from outside Squire. Written by Update Prototype Token, read by a build's unset `main`, and pulled into a costume by its import button (falling back to the portrait). **Still open, and the reason this row survives**: nothing outside Squire reads it yet, and it is a Squire-namespaced flag rather than a suite-wide convention. If a party roster or a chat card should show it, the flag path wants raising with Blacksmith so every coffee-pub module agrees on where it lives -- the same reasoning that put classification there | Medium | S | Partial |
 | **Raise with Blacksmith**: durable gear location stamped onto the item as a flag, with a "update world/compendium items" tool, as an alternative or supplement to a lookup table. Assessment before raising it: as the PRIMARY mechanism a stamp is worse than a derived table, because classification rules improve and stamped data goes stale invisibly — the item keeps last year's answer and nothing can tell that from a deliberate one — and it means bulk-mutating the user's world, which Squire's own read-only principle only allows as explicit GM-invoked repair. Items dragged fresh from a compendium also arrive unstamped, so the table is still needed underneath. Where a flag IS right is the manual override: "the GM has decided THIS item goes here, whatever the engine says", which a rule change must never silently undo. So: derived table as the answer, per-item flag as the exception, and the bulk tool only as a way to apply corrections people have already made | Low | M | Open |
-| Move the EXISTING transfer and compendium-request approvals off chat cards onto Blacksmith's dialog API. Both currently whisper a card with Approve/Deny buttons, which works and is easy to miss in a busy chat log -- and a GM who misses one leaves a player blocked with no signal that anything is waiting. The card is not wasted: keep it as the RECORD of what was decided, which is what chat is good at, and move the DECISION to a dialog. **The rule this settles, across the module: a dialog decides, a toast informs, a chat card records.** Each surface does one thing and nothing is asked to be two of them. **The pattern is proven** -- see the build-approval row above, tested with a real player client. Follow `manager-build-approval.js`. Use `dialog.wait()`, which takes arbitrary buttons -- `{ action, label, icon, default, destructive, disabled, callback }` -- rather than `confirm()`, since Approve/Deny is two peers and not a yes-with-a-way-out. Read the pressed button off `value`, NOT `action`: the result's `action` is only ever `submit`/`cancel`/`close`. Two properties of the API that decide the design: every helper RESOLVES on dismissal and none rejects, so a GM who closes the dialog resolves `closeValue` (default `false`) -- which for an approval is the correct fail-safe, an unanswered request is a denied one, and the requester has to be told that rather than left waiting; and `destructive: true` brings modality with it, which is what stops an approval being clicked past. Open question before this is relied on at a busy table: the API documents no queueing or stacking behaviour, so check what happens when a second request arrives while the first dialog is up | Medium | M | Open |
+| **Release gate**: raise Squire's Blacksmith minimum in `module.json` to 14.8.0 when Blacksmith ships it, and ship Squire's release with or after it. Hand-overs to another player's character need `gmRequest.askUser`; on an older Blacksmith they are refused with a toast. Not bumped yet because the dev world still runs Blacksmith 14.7.1 and Foundry would refuse to enable Squire. Remember a `module.json` change needs a Setup round-trip | **Critical** | S | Blocked |
 | Let the handle filter which statuses it shows (`showHandleConditions` is all-or-nothing) | Low | M | Open |
 | Watch: AC/movement re-render branch went live in 13.3.14 (was dead) — real cost in combat | High | S | Open |
 | `PanelManager`: static-vs-instance state is unresolved; it's what let `element` go unassigned | Medium | M | Open |
 | Code cleanup: remove legacy fix code | Low | M | Open |
 | Modularize `manager-panel.js` | Low | L | Open |
-| Party transfer refactor follow-up (`panel-party.js` vs `TransferUtils`). The panel's own `_executeTransferWithPermissions` and `_completeItemTransfer` are gone; what remains is its drop handler building the offer flow inline instead of calling `TransferUtils.executeTransfer` | Low | M | Partial |
 | Break `HandleManager` ↔ `PanelManager` circular import | Low | M | Open |
 | Remove jQuery detection where DOM is native-only | Low | S | Open |
 | Investigate expand animation (slide vs fade regression) | Medium | S | Open |
@@ -38,17 +37,18 @@
 ## HIGH PRIORITY
 
 ### CHAT CARDS — MIGRATED, NOT YET PROVEN IN PLAY
-- [ ] **Pressure-test transfers end to end.** Nothing here has run in a live world; verification was static only. The path that most needs exercising is player → GM approval → receiver accept, because **the GM-approval leg never worked before this change** (it called `this._sendTransferReceiverMessage`, which lives on `TransferUtils`, so it threw every time). That leg is new behaviour, not a regression risk. Also worth exercising: rejection, denial, expiry, and both the ammunition and compendium request flows.
+
+- [ ] **Pressure-test transfers end to end.** See the tracking row. The hand-over is new code end to end — GM dialog, receiver dialog through Blacksmith's `askUser`, record card — and has only ever been checked statically. Compendium and ammunition requests moved to GM dialogs in the same change and want the same treatment: approve, deny, close, time out.
 
 ### V14/V15 READINESS (audited July 13, 2026 — world moves to v14 within weeks)
 
-- [ ] **VERIFY** First v14 session: watch the console for deprecation warnings from Squire paths and log any not already covered by the two items above.
+- [x] **VERIFY** First v14 session: watch the console for deprecation warnings from Squire paths and log any not already covered by the two items above.
 
 ## MEDIUM PRIORITY
 
 ### DOCUMENTATION
 
-- [ ] **Retire `product/`.** `documentation/assets/` now carries eleven current screens, so the seven
+- [ ] **Retire** `product/`**.** `documentation/assets/` now carries eleven current screens, so the seven
   in `product/` are superseded and nothing references them. Three of them document Quests, the Codex
   and Notes, which are Librarian's and Blacksmith's now, so they may be worth handing over rather than
   deleting outright. The other four show a five-tab strip against the two tabs the tray has, and are
@@ -61,9 +61,9 @@
   under the results, and Cleanup's undo covers the merge alone -- the window says in as many words that
   there is no undo for the run.
   - Still unchecked, because no screenshot covers them: the order and grouping of the settings page's
-    headings, whether shift-click solos a filter chip within its group the way the tooltips imply,
-    whether the character switcher chips appear when and how they are described, and every claim in the
-    who-can-do-what table from the player's side.
+  headings, whether shift-click solos a filter chip within its group the way the tooltips imply,
+  whether the character switcher chips appear when and how they are described, and every claim in the
+  who-can-do-what table from the player's side.
   - The settings guide has no screenshots at all and is entirely source-derived.
 
 ### FALLOUT FROM THE `instance.element` FIX (13.3.14)
@@ -73,39 +73,40 @@
 - [ ] **WATCH (High, S)** `squire.js:727-731` — the global `updateActor` hook's AC/movement branch now re-renders the character and stats panels. Its own comment says AC and movement *"recompute constantly (active effects, conditions, mounts)"*, which is what the 13.3.6 perf pass was built around — but those two renders were dead, so that optimisation was never actually load-bearing. **This is new work in combat.** If the tray feels heavier, start here. (`updateHandle()` in the same branch was NOT gated and has always run.) Measure before assuming it's wrong — it may just be the intended behaviour finally working.
 
 - [ ] **VERIFY (Medium, S)** `panel-party.js:506` — item transfer re-renders the inventory panel. Should simply be correct now, but it has never run.
+
 - **Lesson for the base-panel work**: a declared-but-never-assigned field fails *silently* here, because both things that consume it (`render(el)` and `if (el)`) no-op on `null`. Worth an assert or a guard when panel lifecycle gets refactored — this bug was invisible for as long as it existed.
 
-- [ ] **REFACTOR (Medium, M)** `PanelManager` keeps its state static (`element`, `currentActor`, `instance`, `viewMode`) while also being instantiated and carrying instance fields. That unresolved "singleton or object?" ambiguity is exactly what let `element` be declared on the instance and only ever assigned on the class. The getter bridges the two spellings; it does not settle the question. Settle it as part of **Modularize `manager-panel.js`** — pick one home for tray state and delete the other.
+- [ ] **REFACTOR (Medium, M)** `PanelManager` keeps its state static (`element`, `currentActor`, `instance`, `viewMode`) while also being instantiated and carrying instance fields. That unresolved "singleton or object?" ambiguity is exactly what let `element` be declared on the instance and only ever assigned on the class. The getter bridges the two spellings; it does not settle the question. Settle it as part of **Modularize** `manager-panel.js` — pick one home for tray state and delete the other.
 
 ### CHARACTER SHEET CLEANUP
 
 - [ ] **PHASE 2 FOLLOW-UPS**, deliberately not built yet — wait for the blocked list on real sheets:
-  - **`system.identified` and `system.container` still split a group.** Equipped was relaxed on the
-    reasoning that a stack can be equipped and the merged state can be resolved safely. The same
-    argument may hold for those two and was deliberately not extended to them in the same pass —
-    wait for real sheets to say whether it matters.
+  - `system.identified` **and** `system.container` **still split a group.** Equipped was relaxed on the
+  reasoning that a stack can be equipped and the merged state can be resolved safely. The same
+  argument may hold for those two and was deliberately not extended to them in the same pass —
+  wait for real sheets to say whether it matters.
   - **Partial groups are not reported.** If three copies split into a mergeable pair and one loner,
-    the pair merges and the loner is silently not mentioned. Correct, but possibly confusing.
+  the pair merges and the loner is silently not mentioned. Correct, but possibly confusing.
   - **Only one level of undo.** The snapshot flag holds the last merge; a second merge overwrites it.
-    Enough for the "oh no" case, not a history.
+  Enough for the "oh no" case, not a history.
   - **The snapshot is never garbage-collected.** It holds full item data on the actor flag until the
-    next merge replaces it. Worth an expiry, or clearing it once the GM has moved on.
+  next merge replaces it. Worth an expiry, or clearing it once the GM has moved on.
   - **"Prefer the compendium version" is still a separate, more dangerous feature.** Merging
-    quantities is arithmetic; swapping the survivor for a compendium copy is a re-import that
-    discards every GM customisation. Opt-in, separately, possibly never. Phase 1's source links are
-    what would make it possible.
+  quantities is arithmetic; swapping the survivor for a compendium copy is a re-import that
+  discards every GM customisation. Opt-in, separately, possibly never. Phase 1's source links are
+  what would make it possible.
 
 ### CROSS-MODULE WORK
 
-- [ ] **Move `ItemAcquisition._performAdd` onto `inventory.grantItem`.** It is the last item create
+- [ ] **Move** `ItemAcquisition._performAdd` **onto** `inventory.grantItem`**.** It is the last item create
   Squire does by hand; transfers already go through `moveItem()` in `helpers.js` → `transferItem`.
   - Pass `ignoreFlags: ['coffee-pub-squire.isNew']`, as `moveItem` does. `isNew` is the only per-ITEM
-    flag Squire writes, so it is the only one that can affect merge identity — handle membership lives
-    in the actor flag `favoriteHandle`, which items know nothing about.
+  flag Squire writes, so it is the only one that can affect merge identity — handle membership lives
+  in the actor flag `favoriteHandle`, which items know nothing about.
   - Arrivals are marked through the `newlyAddedItems` map, not an `isNew` flag on the create. Keep
-    that, or move to `grantItem`'s `flags` so the mark rides the create — decide while doing it.
+  that, or move to `grantItem`'s `flags` so the mark rides the create — decide while doing it.
   - The container guard in `getTransferBlocker()` **stays** after any migration: it puts the refusal
-    in front of the quantity dialog rather than after it.
+  in front of the quantity dialog rather than after it.
 
 ### TRAY ROW BEHAVIOUR
 
@@ -119,12 +120,12 @@
   (`HandleManager._insertHandleFavorite`, drop-above semantics, insertion line); the Favorites panel
   is still in whatever order `favoritePanel` happens to hold. Same interaction, different list.
   - Reuse the handle's rules rather than reinventing them: drop on a row inserts ABOVE it, drop past
-    the end appends, dropping on itself is a no-op, and the item is removed before re-insertion so
-    one code path serves both a reorder and an add.
+  the end appends, dropping on itself is a no-op, and the item is removed before re-insertion so
+  one code path serves both a reorder and an add.
   - Panel rows are already `draggable="true"` and the tray already owns a delegated `dragstart` that
-    emits `item.toDragData()` for them — which is the payload that means "transfer this item", so a
-    reorder must be told apart from it the way the handle does, with its own flag and its own
-    Squire-only payload. Otherwise dragging a favorite onto the canvas duplicates the item.
+  emits `item.toDragData()` for them — which is the payload that means "transfer this item", so a
+  reorder must be told apart from it the way the handle does, with its own flag and its own
+  Squire-only payload. Otherwise dragging a favorite onto the canvas duplicates the item.
 
 - [ ] **Manage which statuses the handle shows.** The handle renders every active effect on the actor
   (`manager-handle.js`, the `effects:` map). Add a way to filter which ones appear — conditions only
@@ -152,23 +153,23 @@
 
 ### HANDLE REDESIGN (2026-08-21)
 
-- [ ] **NEEDS EYES IN A LIVE WORLD.** The redesign has been iterated on in a running world; these
+- [x] **NEEDS EYES IN A LIVE WORLD.** The redesign has been iterated on in a running world; these
   are the parts that still have not been judged in play:
   - Conditions at 20px: legible, or too small to recognise? The grid is one variable
-    (`--squire-handle-condition-size`) if it needs to go up — but the column is 44 wide, so 2-up
-    tops out at 20 with the 4px gap. Bigger than that means 1-up, or a wider handle.
+  (`--squire-handle-condition-size`) if it needs to go up — but the column is 44 wide, so 2-up
+  tops out at 20 with the 4px gap. Bigger than that means 1-up, or a wider handle.
   - **The favorites trim.** `_trimHandleFavorites()` measures after every render and every
-    resize and hides what does not fit. Worth watching that it does not flicker on rapid
-    resizes, and that the cut always lands on a whole icon. It reads every rect before writing
-    any class to avoid layout thrash; if it ever feels slow with a large list, that is the first
-    thing to check has not been undone.
+  resize and hides what does not fit. Worth watching that it does not flicker on rapid
+  resizes, and that the cut always lands on a whole icon. It reads every rect before writing
+  any class to avoid layout thrash; if it ever feels slow with a large list, that is the first
+  thing to check has not been undone.
   - **What the trim does NOT catch**: anything that changes the strip's height without a window
-    resize. Pinning and the Blacksmith menubar offset are the candidates. If favorites go stale
-    after one of those, the fix is another call site, not a different algorithm.
+  resize. Pinning and the Blacksmith menubar offset are the candidates. If favorites go stale
+  after one of those, the fix is another call site, not a different algorithm.
   - A large party in party view: members are 36px + a 14px chip + 8px gap, so roughly 58px
-    each. Past six or seven the column will overflow and the bottom fade takes over.
+  each. Past six or seven the column will overflow and the bottom fade takes over.
   - `#ui-left` sits 18px further right than it did. If that crowds anything, the handle's
-    closed width is the knob.
+  closed width is the knob.
 
 ### HANDLE AS A DROP TARGET
 
@@ -177,16 +178,15 @@
   index-addressed, gaps allowed, drop lands where you aimed. The data migrates for free — today's
   `[a, b, c]` already reads as slots 0/1/2 and nulls give you gaps.
   - **DECIDED: slots from the top, index 0 at the top, trim from the bottom** — which is what
-    phase 1 already does, so neither the trim direction nor the mental model changes. Bottom-
-    anchoring gives strictly more positional stability but only works if index 0 sits at the
-    bottom, and inverting reading order in a vertical list to fix a second-order problem is a bad
-    trade. The drift gets fixed at its source instead: cap the conditions grid at two rows and let
-    the count on the button report the rest, which bounds the movement to one step. If it still
-    bites in play, bottom-anchoring is a CSS change plus reversing the trim direction.
+  phase 1 already does, so neither the trim direction nor the mental model changes. Bottom-
+  anchoring gives strictly more positional stability but only works if index 0 sits at the
+  bottom, and inverting reading order in a vertical list to fix a second-order problem is a bad
+  trade. The drift gets fixed at its source instead: cap the conditions grid at two rows and let
+  the count on the button report the rest, which bounds the movement to one step. If it still
+  bites in play, bottom-anchoring is a CSS change plus reversing the trim direction.
   - [ ] Cap the conditions grid at two rows (the prerequisite for the above).
   - [ ] Placeholders during drag: show the empty slots so capacity is visible at the moment you
-    need to know it. Capacity is not a stored number — it is `floor(available height / slot
-    height)`, the same measurement `_trimHandleFavorites()` already makes.
+    need to know it. Capacity is not a stored number — it is `floor(available height / slot height)`, the same measurement `_trimHandleFavorites()` already makes.
 
 - [ ] **Not in scope, decided:** dropping compendium-search results onto the handle. Rejected for
   free by the `_trayItemDragActive` gate; if it is ever wanted it means add-to-actor-then-slot.
@@ -198,7 +198,8 @@
   interaction rather than a layout.
 
 ### Code Cleanup
-- [ ] **OPEN — `resources/pin-icons.json` has no reader in this repo.** Left in place rather than
+
+- [ ] **OPEN —** `resources/pin-icons.json` **has no reader in this repo.** Left in place rather than
   deleted: it is fetched by URL, not imported, so a grep here cannot prove Librarian is not fetching
   it from Squire's path. Ask before removing.
 
@@ -206,7 +207,6 @@
 
 - [ ] **PLANNED** Modularize manager-panel.js (too large, not modular enough)
 
-- [ ] **PLANNED** Revisit party transfer refactor goals (`panel-party.js`). Its private transfer methods are deleted; what's left is the inline offer flow in its drop handler, which duplicates `TransferUtils.executeTransfer`
 
 - [ ] **PLANNED** Break the `HandleManager` ↔ `PanelManager` circular import by passing required data via constructors or shared context
 

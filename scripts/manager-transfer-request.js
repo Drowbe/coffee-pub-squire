@@ -4,77 +4,61 @@
 //
 // Moving an item between two characters when the player cannot write to both.
 //
-// This used to be a socketlib op, and it was the module's one real security
-// hole. `executeAsGM` runs the handler on a GM's client with a payload the
-// caller wrote, and the handler received nothing but that payload:
+// Two ops, because there are two kinds of handing over:
 //
-//     socket.register("executeItemTransfer", async (data) => {
-//         const sourceActor = game.actors.get(data.sourceActorId);   // whose?
+//   GIVE       into somewhere nobody has to agree to — the party's shared
+//              stash. The asker must OWN THE SOURCE, and that is the whole
+//              check: you may give away what is yours.
 //
-// Nothing established WHO was asking, so nothing could check that they were
-// entitled to give the thing away. A crafted call moved any item off any actor
-// in the world, and the GM's client did it obligingly.
+//   HAND OVER  to another character, whose player has to say yes. Same rule
+//              for the asker; then the GM's client runs the whole exchange:
 //
-// `gmRequest` closes that by handing the handler a SECOND argument the caller
-// could not write: the user Foundry says made the request.
+//                1. the GM's Approve/Deny dialog, if the world wants one
+//                2. the receiver's Accept/Decline dialog, on THEIR screen,
+//                   through Blacksmith's `gmRequest.askUser`
+//                3. the move, then ONE record card
+//
+// Every question is a dialog and every card is a record. That is the point of
+// the design: the receiver's Accept used to be a button on a whispered card,
+// and in a busy log players simply did not see it.
+//
+// WHY THE RECEIVER NEEDS NO PROOF ANY MORE. When the receiver answered from a
+// card, they were a player asking a GM to move an item off someone else's
+// character, so the offer had to be recorded on the source actor first to prove
+// it was ever made. Here the receiver never asks for anything: the GM asks
+// THEM, inside a handler whose caller Foundry verified as the item's owner, and
+// Blacksmith refuses an `askUser` from anyone but a GM. There is no step left
+// that a receiver could forge.
+//
+// `gmRequest` hands a handler two things:
 //
 //     payload   what the client claims. Untrusted. Ids only.
 //     user      who Foundry says asked. The only trustworthy thing here.
 //
-// ---------------------------------------------------------------------------
-// TWO PEOPLE CAN START A TRANSFER, AND THEY NEED DIFFERENT RULES
-// ---------------------------------------------------------------------------
-//
-//   GIVE     the sender hands something over. They OWN THE SOURCE, and that is
-//            the whole check: you may give away what is yours.
-//
-//   ACCEPT   the receiver takes up an offer. They own the TARGET and not the
-//            source, so they are legitimately asking to move an item off
-//            somebody else's character — which is indistinguishable from theft
-//            unless something proves the offer was really made.
-//
-// So an offer is RECORDED, and it is recorded ON THE SOURCE ACTOR. That
-// placement is the entire point and the reason the two obvious alternatives
-// were rejected:
-//
-//   - The request CHAT MESSAGE cannot be the record. Players may create chat
-//     messages and set flags on them, so a receiver could write their own offer.
-//   - A flag on the TARGET actor cannot be the record either, for the same
-//     reason one step along: the receiver owns the target.
-//
-// A flag on the source actor is the one thing in this exchange the receiver
-// cannot forge. The accept handler reads the offer from there, checks it names
-// this receiver and this item, takes the QUANTITY FROM THE OFFER rather than
-// from the payload, and clears it on the way out so it cannot be replayed.
-//
-// See `manager-build-approval.js`, the same shape for a question rather than an
-// action, and Blacksmith's `documentation/api/api-gm-request.md`. Blacksmith
-// supplies the verified identity and nothing else: permission checks and domain
-// rules are deliberately the calling module's, which is why they are all here.
+// See `manager-gm-approval.js` for the dialogs, and Blacksmith's
+// `documentation/api/api-gm-request.md`.
 // ============================================================================
 
 import { MODULE } from './const.js';
-import { getBlacksmith, getTransferBlocker, showSquireToast, moveItem } from './helpers.js';
-import { transferFailed, name, sentence } from './manager-cards.js';
+import { getBlacksmith, getTransferBlocker, showSquireToast, moveItem, getActorDisplayName } from './helpers.js';
+import {
+    transferFailed, transferComplete, transferRejected, transferExpired, name, sentence
+} from './manager-cards.js';
+import { askGMToApprove, decide } from './manager-gm-approval.js';
 
 /** Op names. Module-prefixed, as `gmRequest` requires. */
 const OP_GIVE = `${MODULE.ID}.transferGive`;
-const OP_OFFER = `${MODULE.ID}.transferOffer`;
-const OP_ACCEPT = `${MODULE.ID}.transferAccept`;
-const OP_WITHDRAW = `${MODULE.ID}.transferWithdraw`;
+const OP_HANDOVER = `${MODULE.ID}.transferHandOver`;
 
-/** Where offers live, on the SOURCE actor. See the header. */
-const OFFERS_FLAG = 'pendingTransfers';
-
-const readOffers = actor => actor?.getFlag(MODULE.ID, OFFERS_FLAG) ?? {};
+/** The question put to the receiver, on the receiver's client. */
+const USER_OP_RECEIVE = `${MODULE.ID}.transferReceive`;
 
 /**
- * Everyone who should be told that a transfer failed.
+ * Everyone who should hear how a transfer turned out.
  *
- * The owners of both characters, plus whoever asked. Derived from the documents
- * and the verified caller rather than read out of the payload: the old version
- * took `sourceUserId` and `targetUserId` from the client, which let a caller
- * choose its own audience for a failure notice and bought nothing.
+ * The online owners of both characters, whoever asked, and the GMs. Derived
+ * from the documents and the verified caller rather than read out of the
+ * payload, so a caller cannot choose its own audience.
  */
 function interestedUsers(sourceActor, targetActor, user) {
     const owners = actor => game.users.filter(candidate =>
@@ -83,17 +67,46 @@ function interestedUsers(sourceActor, targetActor, user) {
     return [...new Set([
         ...owners(sourceActor).map(candidate => candidate.id),
         ...owners(targetActor).map(candidate => candidate.id),
-        user?.id
+        user?.id,
+        ...game.users.filter(candidate => candidate.isGM).map(candidate => candidate.id)
     ])].filter(Boolean);
 }
 
-/** How long an offer stands, from the same setting the cards expire on. */
-function offerTimeoutMs() {
+/** How long each person in the exchange gets to answer, from the world setting. */
+function transferTimeoutMs() {
     try {
         return (Number(game.settings.get(MODULE.ID, 'transferTimeout')) || 300) * 1000;
     } catch (error) {
         return 300000;
     }
+}
+
+/**
+ * The player who decides whether a character takes something.
+ *
+ * The player that character is assigned to, if they are online; otherwise the
+ * first online owner. A character with no player owner at all is the GM's, and
+ * the GM's own approval answers for it.
+ *
+ * @returns {{user: User}|{offline: true}|{gm: true}}
+ */
+function pickReceiver(targetActor) {
+    const players = game.users.filter(user =>
+        !user.isGM && targetActor.testUserPermission(user, 'OWNER'));
+    if (!players.length) return { gm: true };
+
+    const online = players.filter(user => user.active);
+    const assigned = online.find(user => user.character?.uuid === targetActor.uuid);
+    const chosen = assigned ?? online[0];
+    return chosen ? { user: chosen } : { offline: true };
+}
+
+/** "10 Arrows" or "Longbow", for a dialog. Escaped. */
+function describeItem(itemName, quantity, stackable) {
+    const escaped = foundry.utils.escapeHTML(itemName);
+    return stackable && quantity > 1
+        ? `<strong>${quantity} × ${escaped}</strong>`
+        : `<strong>${escaped}</strong>`;
 }
 
 /**
@@ -175,8 +188,7 @@ async function performTransfer({ sourceActor, targetActor, itemId, quantity, ite
 /**
  * UUIDS, not ids. An unlinked token's actor shares the base actor's id and only
  * its uuid is unique, so `game.actors.get(id)` on a token actor silently
- * returns the prototype rather than the one on the canvas. That was a second
- * bug living inside the first.
+ * returns the prototype rather than the one on the canvas.
  */
 async function resolvePair(payload) {
     const sourceActor = await fromUuid(payload?.sourceActorUuid);
@@ -185,14 +197,148 @@ async function resolvePair(payload) {
 }
 
 /**
+ * HAND OVER, on the GM's client. Asks, then moves, then records.
+ *
+ * The result goes back to the sender for a toast. Everything that has to
+ * happen — the move, the record card — happens here, so a sender who reloads
+ * while waiting loses only the toast.
+ */
+async function answerHandOver(payload, user) {
+    const { sourceActor, targetActor } = await resolvePair(payload);
+    if (!sourceActor || !targetActor) return { ok: false, code: 'NO_ACTOR' };
+
+    // You may give away what is yours.
+    if (!sourceActor.testUserPermission(user, 'OWNER')) return { ok: false, code: 'NOT_YOURS' };
+
+    const item = sourceActor.items.get(payload?.sourceItemId);
+    if (!item) return { ok: false, code: 'NO_ITEM' };
+
+    const stackable = item.system?.quantity != null;
+    const available = stackable ? item.system.quantity : 1;
+    const quantity = stackable ? Math.floor(Number(payload?.quantity) || 1) : 1;
+    if (quantity < 1 || quantity > available) return { ok: false, code: 'SHORT', available };
+
+    const receiver = pickReceiver(targetActor);
+    const targetName = getActorDisplayName(targetActor);
+    const sourceName = getActorDisplayName(sourceActor);
+    if (receiver.offline) return { ok: false, code: 'RECEIVER_OFFLINE', receiverName: targetName };
+
+    const blacksmith = getBlacksmith();
+    if (receiver.user && typeof blacksmith?.gmRequest?.askUser !== 'function') {
+        return { ok: false, code: 'NEEDS_BLACKSMITH' };
+    }
+
+    const timeoutMs = transferTimeoutMs();
+    const record = {
+        sourceActorName: sourceName,
+        targetActorName: targetName,
+        itemName: item.name,
+        quantity,
+        hasQuantity: stackable,
+        isPlural: quantity > 1,
+        whisper: interestedUsers(sourceActor, targetActor, user),
+        speaker: { alias: 'System' }
+    };
+
+    // 1. The GM. Asked when the world wants it, and always when no player owns
+    //    the target: then the GM is the receiver, and this is their answer.
+    if (game.settings.get(MODULE.ID, 'transfersGMApproves') || receiver.gm) {
+        const decision = await askGMToApprove({
+            title: 'Item Transfer',
+            content: `<p><strong>${foundry.utils.escapeHTML(sourceName)}</strong> wants to give `
+                + `${describeItem(item.name, quantity, stackable)} to `
+                + `<strong>${foundry.utils.escapeHTML(targetName)}</strong>.</p>`,
+            user,
+            timeoutMs
+        });
+        if (decision === 'expired') {
+            await transferExpired(record);
+            return { ok: false, code: 'NO_ANSWER' };
+        }
+        if (decision !== 'approved') {
+            await transferRejected({ ...record, title: 'Transfer Denied', reason: 'The GM denied it.' });
+            return { ok: true, outcome: 'denied' };
+        }
+    }
+
+    // 2. The receiver, on their own screen.
+    if (receiver.user) {
+        const answer = await blacksmith.gmRequest.askUser(receiver.user, USER_OP_RECEIVE, {
+            sourceName,
+            targetName,
+            itemName: item.name,
+            itemImg: item.img,
+            quantity,
+            stackable,
+            timeoutMs
+        }, { timeout: timeoutMs });
+
+        if (!answer?.ok || answer.expired) {
+            const unanswered = answer?.expired || answer?.code === 'TIMEOUT';
+            if (unanswered) await transferExpired(record);
+            else await transferRejected({
+                ...record,
+                title: 'Transfer Cancelled',
+                reason: answer?.code === 'USER_NOT_ACTIVE'
+                    ? sentence(name(receiver.user.name), ' went offline.')
+                    : sentence(name(receiver.user.name), ' could not be asked.')
+            });
+            return { ok: false, code: unanswered ? 'NO_ANSWER' : 'RECEIVER_FAILED', receiverName: receiver.user.name };
+        }
+
+        if (!answer.accepted) {
+            await transferRejected({ ...record, title: 'Transfer Declined',
+                                     reason: sentence(name(receiver.user.name), ' declined it.') });
+            return { ok: true, outcome: 'declined', receiverName: receiver.user.name };
+        }
+    }
+
+    // 3. The move, against the live item. Failures post their own card.
+    const moved = await performTransfer({
+        sourceActor, targetActor, itemId: item.id, quantity, itemName: item.name, user
+    });
+    if (!moved.ok) return moved;
+
+    await transferComplete(record);
+    return { ok: true, outcome: 'completed' };
+}
+
+/**
+ * The receiver's dialog, on the receiver's client.
+ *
+ * Only a GM can reach this — Blacksmith refuses an `askUser` from anyone else
+ * before the handler runs — so the payload is the GM's own description of the
+ * offer and needs escaping, not checking.
+ */
+async function answerReceive(payload, _gm, { timeout } = {}) {
+    const escape = foundry.utils.escapeHTML;
+    const img = payload?.itemImg
+        ? `<img src="${escape(payload.itemImg)}" alt="" width="48" height="48" style="float: left; margin: 0 0.5rem 0.5rem 0; border: none;">`
+        : '';
+
+    const decision = await decide({
+        title: 'Item Offered',
+        content: `<p>${img}<strong>${escape(payload?.sourceName ?? 'Someone')}</strong> wants to give `
+            + `${describeItem(payload?.itemName ?? 'an item', payload?.quantity, payload?.stackable)} to `
+            + `<strong>${escape(payload?.targetName ?? 'you')}</strong>.</p>`,
+        yes: { action: 'accept', label: 'Accept', icon: 'fa-solid fa-circle-check' },
+        no: { action: 'decline', label: 'Decline', icon: 'fa-solid fa-circle-xmark' },
+        timeoutMs: timeout ?? payload?.timeoutMs ?? 60000
+    });
+
+    return { ok: true, accepted: decision === 'yes', expired: decision === 'expired' };
+}
+
+/**
  * Register the ops. On EVERY client, not only a GM's: any client can become the
- * answering GM, and one that registered nothing answers UNKNOWN_OP.
+ * answering GM, any player can be the receiver, and one that registered nothing
+ * answers UNKNOWN_OP.
  */
 export function registerItemTransfer() {
     const blacksmith = getBlacksmith();
     if (!blacksmith?.gmRequest?.registerOp) return false;
 
-    // GIVE — the sender hands something over.
+    // GIVE — into the party's stash, where nobody has to agree.
     blacksmith.gmRequest.registerOp({
         op: OP_GIVE,
         module: MODULE.ID,
@@ -200,7 +346,6 @@ export function registerItemTransfer() {
             const { sourceActor, targetActor } = await resolvePair(payload);
             if (!sourceActor || !targetActor) return { ok: false, code: 'NO_ACTOR' };
 
-            // You may give away what is yours.
             if (!sourceActor.testUserPermission(user, 'OWNER')) {
                 return { ok: false, code: 'NOT_YOURS' };
             }
@@ -215,140 +360,53 @@ export function registerItemTransfer() {
         }
     });
 
-    // OFFER — the sender records that an offer was made, so the receiver's
-    // acceptance can later be proved rather than trusted.
+    // HAND OVER — to a character whose player has to say yes.
     blacksmith.gmRequest.registerOp({
-        op: OP_OFFER,
+        op: OP_HANDOVER,
         module: MODULE.ID,
-        handler: async (payload, user) => {
-            const { sourceActor, targetActor } = await resolvePair(payload);
-            if (!sourceActor || !targetActor) return { ok: false, code: 'NO_ACTOR' };
-
-            if (!sourceActor.testUserPermission(user, 'OWNER')) {
-                return { ok: false, code: 'NOT_YOURS' };
-            }
-
-            const transferId = String(payload?.transferId || '');
-            if (!transferId) return { ok: false, code: 'NO_TRANSFER_ID' };
-
-            const item = sourceActor.items.get(payload?.sourceItemId);
-            if (!item) return { ok: false, code: 'NO_ITEM' };
-
-            // Stale offers are swept on write rather than on a timer. Nothing
-            // else ever visits this flag, so the moment it is being rewritten
-            // is the only moment it is certain to be looked at.
-            const cutoff = Date.now() - offerTimeoutMs();
-            const offers = Object.fromEntries(
-                Object.entries(readOffers(sourceActor)).filter(([, offer]) => offer?.at > cutoff));
-
-            offers[transferId] = {
-                targetActorUuid: targetActor.uuid,
-                itemId: item.id,
-                itemName: item.name,
-                quantity: Math.max(1, Math.floor(Number(payload?.quantity) || 1)),
-                offeredBy: user.id,
-                at: Date.now()
-            };
-
-            await sourceActor.setFlag(MODULE.ID, OFFERS_FLAG, offers);
-            return { ok: true };
-        }
+        handler: answerHandOver
     });
 
-    // ACCEPT — the receiver takes up an offer they did not write.
-    blacksmith.gmRequest.registerOp({
-        op: OP_ACCEPT,
+    // Blacksmith 14.8.0 and later. Without it the hand-over refuses up front
+    // with NEEDS_BLACKSMITH, so nothing here has to be optional beyond this.
+    blacksmith.gmRequest.registerUserOp?.({
+        op: USER_OP_RECEIVE,
         module: MODULE.ID,
-        handler: async (payload, user) => {
-            const { sourceActor, targetActor } = await resolvePair(payload);
-            if (!sourceActor || !targetActor) return { ok: false, code: 'NO_ACTOR' };
-
-            // The receiver must own what is receiving. They must NOT be
-            // required to own the source — that is the whole case this exists
-            // for — which is why the offer below does the rest of the work.
-            if (!targetActor.testUserPermission(user, 'OWNER')) {
-                return { ok: false, code: 'NOT_YOURS' };
-            }
-
-            const offers = readOffers(sourceActor);
-            const offer = offers[String(payload?.transferId || '')];
-            if (!offer) return { ok: false, code: 'NO_OFFER' };
-
-            // The offer has to have been made to THIS character.
-            if (offer.targetActorUuid !== targetActor.uuid) {
-                return { ok: false, code: 'NO_OFFER' };
-            }
-
-            if (!(offer.at > Date.now() - offerTimeoutMs())) {
-                await clearOffer(sourceActor, payload?.transferId);
-                return { ok: false, code: 'EXPIRED' };
-            }
-
-            // FROM THE OFFER, not from the payload. The receiver may say which
-            // offer they are taking up and nothing else about it — otherwise
-            // accepting an offer of one arrow would move the whole quiver.
-            const result = await performTransfer({
-                sourceActor, targetActor,
-                itemId: offer.itemId,
-                quantity: offer.quantity,
-                itemName: offer.itemName,
-                user
-            });
-
-            // Cleared either way: a failed accept has still been answered, and
-            // an offer left standing could be replayed.
-            await clearOffer(sourceActor, payload?.transferId);
-            return result;
-        }
-    });
-
-    // WITHDRAW — a rejection or an expiry, from either side of the exchange.
-    blacksmith.gmRequest.registerOp({
-        op: OP_WITHDRAW,
-        module: MODULE.ID,
-        handler: async (payload, user) => {
-            const { sourceActor, targetActor } = await resolvePair(payload);
-            if (!sourceActor) return { ok: false, code: 'NO_ACTOR' };
-
-            const entitled = sourceActor.testUserPermission(user, 'OWNER')
-                || targetActor?.testUserPermission(user, 'OWNER');
-            if (!entitled) return { ok: false, code: 'NOT_YOURS' };
-
-            await clearOffer(sourceActor, payload?.transferId);
-            return { ok: true };
-        }
+        handler: answerReceive
     });
 
     return true;
 }
 
-/** Drop one offer. GM-side only; the callers above are already on a GM. */
-async function clearOffer(sourceActor, transferId) {
-    const offers = { ...readOffers(sourceActor) };
-    if (!(String(transferId) in offers)) return;
-    delete offers[String(transferId)];
-    await sourceActor.setFlag(MODULE.ID, OFFERS_FLAG, offers);
-}
-
-/** Why a refusal happened, in words a player can act on. */
+/** Why a request came back without the item moving, in words a player can act on. */
 const REASONS = {
     NOT_YOURS: 'That character is not yours.',
     NO_ACTOR: 'One of the characters could not be found.',
     NO_ITEM: 'That item no longer exists.',
-    NO_OFFER: 'That offer is no longer open.',
-    EXPIRED: 'That offer has expired.',
+    SHORT: 'There is not that much of it left.',
     PACKED_CONTAINER: 'Unpack the container before handing it over.',
     NOT_ENOUGH: 'There is not enough of it left.',
+    MOVE_FAILED: 'It could not be moved; the chat card says why.',
+    NO_ANSWER: 'Nobody answered in time.',
+    NEEDS_BLACKSMITH: 'Handing items to other players needs Coffee Pub Blacksmith 14.8.0 or later.',
     NO_ACTIVE_GM: 'No GM is online to move it.',
     TIMEOUT: 'The GM did not answer in time.',
     UNKNOWN_OP: 'The GM is running an older version of Squire.',
     IDENTITY_UNVERIFIED: 'Foundry could not confirm who was asking.'
 };
 
-/** Failures the handler already whispered as a card do not also need a toast. */
+/** Failures the GM's client already recorded in a card do not also need a toast. */
 const REPORTED_IN_CHAT = ['NO_ITEM', 'PACKED_CONTAINER', 'NOT_ENOUGH', 'MOVE_FAILED'];
 
-async function ask(op, payload, { itemName, quiet = false } = {}) {
+/** Words for a refusal, naming the receiver where the code is about them. */
+function reasonFor(result) {
+    if (result?.code === 'RECEIVER_OFFLINE') return `${result.receiverName ?? 'Their player'} isn't online to accept it.`;
+    if (result?.code === 'RECEIVER_FAILED') return `${result.receiverName ?? 'Their player'} could not be asked.`;
+    return REASONS[result?.code] ?? 'The transfer could not be completed.';
+}
+
+/** Hand something into the party's stash now. The caller must own the source. */
+export async function requestItemTransfer({ sourceActor, targetActor, item, quantity, hasQuantity }) {
     const blacksmith = getBlacksmith();
     if (!blacksmith?.gmRequest?.request) {
         showSquireToast('Cannot hand that over', {
@@ -359,23 +417,7 @@ async function ask(op, payload, { itemName, quiet = false } = {}) {
         return false;
     }
 
-    const result = await blacksmith.gmRequest.request(op, payload, { timeout: 120000 });
-    if (result?.ok) return true;
-
-    if (!quiet && !REPORTED_IN_CHAT.includes(result?.code)) {
-        showSquireToast(itemName || 'That item', {
-            subtitle: REASONS[result?.code] ?? 'The transfer could not be completed.',
-            icon: 'fa-solid fa-triangle-exclamation',
-            color: '#c04a3a'
-        });
-    }
-
-    return false;
-}
-
-/** Hand something over now. The caller must own the source. */
-export async function requestItemTransfer({ sourceActor, targetActor, item, quantity, hasQuantity }) {
-    return ask(OP_GIVE, {
+    const result = await blacksmith.gmRequest.request(OP_GIVE, {
         // No user id. The envelope carries a verified one; putting a second,
         // claimed one in the payload is exactly the step that makes it forgeable.
         sourceActorUuid: sourceActor?.uuid,
@@ -383,34 +425,71 @@ export async function requestItemTransfer({ sourceActor, targetActor, item, quan
         sourceItemId: item?.id,
         itemName: item?.name,
         quantity: hasQuantity ? quantity : 1
-    }, { itemName: item?.name });
+    }, { timeout: 120000 });
+    if (result?.ok) return true;
+
+    if (!REPORTED_IN_CHAT.includes(result?.code)) {
+        showSquireToast(item?.name || 'That item', {
+            subtitle: reasonFor(result),
+            icon: 'fa-solid fa-triangle-exclamation',
+            color: '#c04a3a'
+        });
+    }
+    return false;
 }
 
-/** Record an offer, so the receiver's acceptance can be proved later. */
-export async function offerItemTransfer({ transferId, sourceActor, targetActor, item, quantity }) {
-    return ask(OP_OFFER, {
-        transferId,
+/**
+ * Offer something to another character, and report how it went.
+ *
+ * Waits for the whole exchange — the GM, then the receiver — and toasts each
+ * outcome. Callers should not await it from inside a window: it can take as
+ * long as two answers.
+ *
+ * @returns {Promise<boolean>} whether the item moved
+ */
+export async function handOverItem({ sourceActor, targetActor, item, quantity }) {
+    const blacksmith = getBlacksmith();
+    if (typeof blacksmith?.gmRequest?.askUser !== 'function') {
+        showSquireToast('Cannot hand that over', {
+            subtitle: REASONS.NEEDS_BLACKSMITH,
+            icon: 'fa-solid fa-triangle-exclamation',
+            color: '#c04a3a'
+        });
+        return false;
+    }
+
+    const targetName = getActorDisplayName(targetActor);
+    const stackKey = `${MODULE.ID}-transfer-${item.id}`;
+    const gmFirst = game.settings.get(MODULE.ID, 'transfersGMApproves');
+    showSquireToast(item.name, {
+        subtitle: gmFirst ? 'Waiting for the GM to approve…' : `Waiting for ${targetName} to accept…`,
+        icon: 'fa-solid fa-hourglass-half',
+        image: item.img,
+        stackKey
+    });
+
+    // Two people may each take the whole timeout, plus the hops between them.
+    const result = await blacksmith.gmRequest.request(OP_HANDOVER, {
         sourceActorUuid: sourceActor?.uuid,
         targetActorUuid: targetActor?.uuid,
         sourceItemId: item?.id,
         quantity
-    }, { itemName: item?.name });
-}
+    }, { timeout: transferTimeoutMs() * 2 + 30000 });
 
-/** Take up an offer. The caller must own the target; the offer proves the rest. */
-export async function acceptItemTransfer({ transferId, sourceActor, targetActor, itemName }) {
-    return ask(OP_ACCEPT, {
-        transferId,
-        sourceActorUuid: sourceActor?.uuid,
-        targetActorUuid: targetActor?.uuid
-    }, { itemName });
-}
+    const toast = (subtitle, icon, color) => showSquireToast(item.name, { subtitle, icon, color, image: item.img, stackKey });
 
-/** Take an offer off the table — a rejection, or an expiry. Never nags. */
-export async function withdrawItemTransfer({ transferId, sourceActor, targetActor }) {
-    return ask(OP_WITHDRAW, {
-        transferId,
-        sourceActorUuid: sourceActor?.uuid,
-        targetActorUuid: targetActor?.uuid
-    }, { quiet: true });
+    if (result?.ok && result.outcome === 'completed') {
+        toast(`${targetName} accepted it.`, 'fa-solid fa-circle-check');
+        return true;
+    }
+    if (result?.ok && result.outcome === 'declined') {
+        toast(`${result.receiverName ?? targetName} declined it.`, 'fa-solid fa-circle-xmark', '#e05c3c');
+    } else if (result?.ok && result.outcome === 'denied') {
+        toast('The GM denied the transfer.', 'fa-solid fa-ban', '#e05c3c');
+    } else {
+        // Every failure is toasted here, even the ones with a card: this toast
+        // replaces the "Waiting…" one, which would otherwise stay up.
+        toast(reasonFor(result), 'fa-solid fa-triangle-exclamation', '#c04a3a');
+    }
+    return false;
 }

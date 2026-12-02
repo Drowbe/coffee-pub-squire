@@ -24,13 +24,15 @@ The Party tab shows all player-owned tokens on the current scene (and, for GMs, 
 |------|---------|
 | `scripts/panel-party.js` | `PartyPanel` – party list, health, transfers, listeners |
 | `scripts/panel-party-stats.js` | `PartyStatsPanel` – MVP leaderboard (Blacksmith stats) |
-| `scripts/transfer-utils.js` | `TransferUtils` – item transfer flow (request/approve/execute) |
+| `scripts/transfer-utils.js` | `TransferUtils` – the one transfer entry point; picks direct, give or hand-over |
+| `scripts/manager-transfer-request.js` | GM-side transfer ops (give, hand over) and the receiver's dialog |
+| `scripts/manager-gm-approval.js` | The shared yes/no Blacksmith dialog every approval and acceptance uses |
 | `templates/panel-party.hbs` | Party panel markup (health card, party cards, GM NPC section) |
 | `templates/panel-party-stats.hbs` | Party stats / MVP table markup |
 | `templates/handle-party.hbs` | Handle content for party view (party name, portraits, health, macros) |
 | `scripts/window-transfer-tool.js` | Shared ephemeral Transfer Tool and Blacksmith entity/quantity controllers |
-| `templates/window-transfer-tool.hbs` | Transfer details, optional quantity, recipient, and approval content |
-| `templates/chat-cards.hbs` | Transfer request/complete/reject/expired chat cards |
+| `templates/window-transfer-tool.hbs` | Transfer details, optional quantity, and recipient |
+| `scripts/manager-cards.js` | Transfer record cards: complete, rejected, expired, failed |
 | `styles/panel-party.css` | Party panel styles |
 | `styles/panel-party-stats.css` | Party stats styles |
 
@@ -84,47 +86,48 @@ Buttons/cards are cloned before attaching listeners to avoid duplicates on re-re
 
 ### Transfer Flow (Panel + TransferUtils)
 
-**Who is allowed to ask** is in `manager-transfer-request.js`, and it is the part to read first — see *Authorising a transfer* below. Everything here is the choreography around it.
+Every drop and every **Send to** goes through `TransferUtils.executeTransfer`, which picks one of three
+routes. The panels only resolve the dropped item, refuse a packed container, and ask for a quantity.
 
-- **Direct drop with permissions**: If user is owner of both source and target actor, `_executeTransferWithPermissions` → `_completeItemTransfer` (or `requestItemTransfer`, the GIVE op, when only one side is owned).
-- **Request flow**: If user lacks source or target permission, `TransferUtils.executeTransfer`:
-  - Builds `transferData`; uses `transfersGMApproves` and `transferTimeout` settings.
-  - **Records the offer first** (`offerItemTransfer`) and abandons the request if that fails. Nobody is invited to accept an offer that cannot later be proved.
-  - Sends “waiting” message to sender; if GM approval required, sends GM approval message; else sends receiver accept/reject message.
-  - `_scheduleTransferExpiration(transferId, transferData)` uses `trackModuleTimeout`; on expiry, `_expireTransfer` deletes messages and sends expired chats.
-- **Chat buttons**: `_handleTransferButtons(message, html)` is invoked from the `renderChatMessage` hook. It attaches:
-  - GM approve/deny on `.gm-approval-button`.
-  - Accept/reject on `.transfer-request-button` (with `dataset.handlersAttached` to avoid duplicate handlers).
-  Handlers read `message.getFlag(MODULE.ID, 'data')`, check expiry, then call `acceptItemTransfer` / `withdrawItemTransfer`, and post the outcome card with `postGmCard('transferComplete' | 'transferRejected' | 'transferExpired', …)` — or create the chat message directly when the answering client is a GM.
+- **Owns both actors** → `_completeItemTransfer`, on this client.
+- **Into a group actor** (the party's stash) → `requestItemTransfer`, the GIVE op. Nobody has to accept.
+- **Anyone else's character** → `handOverItem`, the HAND OVER op. Not awaited: it can take two people's
+  answers, and the window that started it should be free to close. Its toasts report the outcome.
+
+Wherever it runs, the move itself is `moveItem()` in `helpers.js`, which is Blacksmith's
+`inventory.transferItem`: locked, re-checked against the live stack, merged into a matching row.
+
+**A dialog decides, a toast informs, a chat card records.** No transfer puts a button in chat. The sender
+gets a "Waiting…" toast and then the answer; the GM and the receiver get Blacksmith dialogs
+(`manager-gm-approval.js`); one record card goes to everyone involved when it ends.
 
 ### Authorising a transfer (`manager-transfer-request.js`)
 
-Four `gmRequest` ops — **give**, **offer**, **accept**, **withdraw**. Blacksmith supplies a verified
-caller identity from the socket envelope and nothing else; permission checks and domain rules are
-deliberately the calling module's, so they all live here.
+Two `gmRequest` ops and one `askUser` op. Blacksmith supplies a verified caller identity and nothing
+else; permission checks and domain rules are the calling module's, so they all live here.
 
     payload   what the client claims. Untrusted. Ids only.
     user      who Foundry says asked. The only trustworthy thing in the handler.
 
-**Two people can start a transfer and they need different rules.** GIVING requires ownership of the
-source: you may give away what is yours. ACCEPTING cannot require it — the receiver owns the target
-and not the source, and is legitimately asking to move an item off somebody else's character, which
-is indistinguishable from theft unless something proves the offer was made.
+- **GIVE** — the asker must own the source. That is the whole check: you may give away what is yours.
+- **HAND OVER** — same rule for the asker. Then the GM's client runs the exchange inside the handler:
+  1. the GM's Approve / Deny dialog, when `transfersGMApproves` is on — and always when no player owns
+     the target, since then the GM *is* the receiver;
+  2. the receiver's Accept / Decline dialog, on their own screen, via `gmRequest.askUser` (Blacksmith
+     14.8.0). The receiver is the player assigned to the character, else its first online owner; if it
+     has player owners and none are online, the request is refused up front;
+  3. `performTransfer`, then one record card.
 
-So an offer is recorded in a `pendingTransfers` flag **on the source actor**, and that placement is
-the whole design:
+  Each dialog gets `transferTimeout` and closes itself when it runs out, which counts as no.
 
-| Candidate record | Why not |
-|---|---|
-| The request chat message | Players may create chat messages and set flags on them, so a receiver could write their own offer. |
-| A flag on the target actor | The receiver owns the target. |
-| **A flag on the source actor** | The one thing in this exchange the receiver cannot write. |
+**Why the receiver needs no proof.** When the receiver answered from a chat card, they were a player
+asking a GM to move an item off somebody else's character, so the offer had to be recorded on the
+source actor first to prove it was made. Here the receiver never asks for anything: the GM asks *them*,
+inside a handler whose caller Foundry verified as the source's owner, and Blacksmith refuses `askUser`
+from anyone but a GM. The offer flag and the offer / accept / withdraw ops went with the cards.
 
-The accept handler reads the offer, checks it names this receiver and this item, checks its age
-against `transferTimeout`, and **takes the quantity from the offer rather than from the payload** —
-otherwise accepting an offer of one arrow would move the quiver. It clears the offer on the way out
-so it cannot be replayed; a rejection withdraws it; expiry needs no sweep of its own because the
-handler checks the age and stale entries are dropped whenever the flag is next written.
+Everything is re-checked against the live documents — the item, its quantity, ownership — and the
+quantity comes from the payload only as far as the item actually has it.
 
 Actors resolve by **uuid**, never id: an unlinked token's actor shares the base actor's id, so
 `game.actors.get(id)` would act on the prototype rather than the token on the canvas.
@@ -133,9 +136,7 @@ Actors resolve by **uuid**, never id: an unlinked token's actor shares the base 
 
 - **`_calculateHealthbarStatus(hp)`** – Returns CSS class: `squire-tray-healthbar-dead` | `-critical` | `-bloodied` | `-injured` | `-healthy` from settings thresholds.
 - **`_showTransferQuantityTool(...)`** – Opens the shared fixed-recipient Transfer Tool and resolves its verified `api.quantitySplit` value (0 if cancelled).
-- **`_executeTransferWithPermissions`** – If both permissions, `_completeItemTransfer`; else `requestItemTransfer` (the GIVE op).
-- **`_completeItemTransfer`** – Create item on target, update/delete on source, set `newlyAddedItems` and `isNew` flag; create transfer-complete chat (socket or direct) for sender/receiver/GM.
-- **`destroy()`** – `_cleanupTransferTimers()`, `element = null`.
+- **`destroy()`** – clears the pending debounced render, `element = null`.
 
 ## PartyStatsPanel (`panel-party-stats.js`)
 
@@ -146,15 +147,13 @@ Actors resolve by **uuid**, never id: an unlinked token's actor shares the base 
 
 ## TransferUtils (`transfer-utils.js`)
 
-- **`executeTransfer({ sourceActor, targetActor, item, quantity, hasQuantity })`**  
-  If user has ownership on both actors, calls `executeTransferWithPermissions`; otherwise creates transfer data, sends sender “waiting” message, then either GM approval message (if `transfersGMApproves`) or receiver accept/reject message. Used by Panel Party, Inventory, and Weapons panels.
-- **`executeTransferWithPermissions(sourceActor, targetActor, item, quantity, hasQuantity)`**  
-  Direct transfer, or `requestItemTransfer` — the GIVE op, which checks that the caller owns the source.  
-- **Other helpers**: `_createTransferData`, `_isTargetPlayerOnline`, `_sendTransferSenderMessage`, `_sendTransferReceiverMessage`, `_sendGMTransferNotification`, etc. Every card a player cannot post for themselves goes through `postGmCard` in `manager-gm-cards.js`; there is no socketlib anywhere in Squire.
-
-> **Note:** the request flow exists TWICE — here and inline in `manager-panel.js`'s tray drop handler,
-> which builds its own `transferData` and sends the same cards. They have to stay in step; recording
-> the offer is the newest thing they both have to do. Merging them is not yet done.
+- **`executeTransfer({ sourceActor, targetActor, item, quantity, hasQuantity })`** — the one entry point;
+  see *Transfer Flow* above for the three routes. Used by the party panel, the tray drop handler in
+  `manager-panel.js`, and the row menu's **Send to**.
+- **`executeTransferWithPermissions(...)`** — direct when the user owns both actors, otherwise the GIVE op.
+- **`_completeItemTransfer(...)`** — the direct move through `moveItem()`, then the completion card.
+- **`_sendTransferCompletionMessages(...)`** — one card to everyone involved, posted by a GM through
+  `postGmCard` because a player cannot whisper on others' behalf.
 
 ## Hooks (squire.js)
 
@@ -162,7 +161,6 @@ Actors resolve by **uuid**, never id: an unlinked token's actor shares the base 
   - `updateToken` → `partyPanel._onTokenUpdate(document, change)`.  
   - `updateActor` → `partyPanel._onActorUpdate(document, change)`.  
   - `controlToken` → `partyPanel._onControlToken(token, controlled)`.  
-  - `renderChatMessage` → `partyPanel._handleTransferButtons(message, html, data)`.
 - **Party stats panel**:  
   - `updateCombat`, `updateActor`, `createChatMessage` → `partyStatsPanel._boundUpdateHandler(...)`.
 
@@ -182,13 +180,13 @@ Actors resolve by **uuid**, never id: an unlinked token's actor shares the base 
 | Show Party Tab | `showTabParty` | user | Show/hide Party tab |
 | Show Party Stats Panel | `showPartyStatsPanel` | user | Show MVP panel below party |
 | Default Party Name | `defaultPartyName` | world | Label in party handle |
-| Transfer Timeout | `transferTimeout` | world | Seconds before transfer request expires |
-| Transfers GM Approves | `transfersGMApproves` | world | Require GM approval before receiver sees request |
+| Transfer Timeout | `transferTimeout` | world | Seconds the GM and the receiver each have to answer a transfer dialog |
+| Transfers GM Approves | `transfersGMApproves` | world | GM approves a hand-over in a dialog before the receiver is asked |
 | Health thresholds | `healthThresholdCritical`, etc. | world | Party/character health bar color bands |
 
 ## Technical Notes
 
 - **v13**: Native DOM (`querySelector`, `addEventListener`, `innerHTML`); clone-before-listener pattern to avoid duplicates.
-- **Socketlib**: Transfer execution, chat creation, and message deletion use `game.modules.get(MODULE.ID)?.socket` and `executeAsGM(...)` so GM performs document changes.
-- **Timer cleanup**: Transfer expiration uses `trackModuleTimeout`; `_transferTimers` Map and `_cleanupTransferTimers()` in `destroy()`.
+- **No socketlib**: everything the GM has to do goes through Blacksmith's `gmRequest` (player → GM) and `gmRequest.askUser` (GM → player).
+- **Timeouts**: transfer dialogs close themselves through `trackModuleTimeout` in `manager-gm-approval.js`; nothing in the panel tracks a transfer.
 - **Health overlay**: Same Handlebars helper `healthOverlayHeight` as character panel (registered in panel-character.js).

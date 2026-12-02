@@ -128,18 +128,20 @@ they own. The GM can always search and add. Four positions:
 
 - **Off** -- no compendium mode for players.
 - **Look only** -- search and read details, no adding.
-- **Ask the GM** -- adding sends a request to approve or deny.
+- **Ask the GM** -- adding puts an Approve / Deny dialog on your screen; the player waits and is told
+  either way. Closing the dialog, or not answering within two minutes, counts as Deny.
 - **Add freely** -- players add straight to their own sheet.
 
 Which compendiums are searched is Blacksmith's setting, not Squire's.
 
 ### Transfer Configuration
 
-**GM Approves Transfers** -- the GM must approve item transfers between characters. On by default. With
-it off, a transfer between characters someone has permission over happens directly.
+**GM Approves Transfers** -- when a player hands an item to a character they don't own, you approve it
+in a dialog before the receiving player is asked to accept. On by default. A transfer between characters
+the player owns always happens directly, and so does a send into the party's stash.
 
-**Transfer Request Timeout (seconds)** -- how long a transfer request stays valid before it expires on
-its own.
+**Transfer Request Timeout (seconds)** -- how long you, and then the receiving player, each have to answer
+a transfer dialog. An unanswered dialog closes itself and counts as no.
 
 ## Gear Builds
 

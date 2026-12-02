@@ -1,11 +1,6 @@
 import { MODULE, TEMPLATES, CSS_CLASSES, SQUIRE, getHandleWidth } from './const.js';
-import { getTransferBlocker, renderTemplate, getCampaignContext, resolveDroppedItem, showSquireToast, getActorDisplayName, isGMOrPartyLeader, setRowFilter, isRowVisible} from './helpers.js';
-import {
-    transferRequestSender, transferRequestGMApproval, transferRequestReceiver
-} from './manager-cards.js';
-import { offerItemTransfer } from './manager-transfer-request.js';
+import { getTransferBlocker, renderTemplate, getCampaignContext, resolveDroppedItem, showSquireToast, isGMOrPartyLeader, setRowFilter, isRowVisible} from './helpers.js';
 import { TransferUtils } from './transfer-utils.js';
-import { postGmCard } from './manager-gm-cards.js';
 import { ItemAcquisition } from './utility-item-acquisition.js';
 import { CharacterPanel } from './panel-character.js';
 import { GmPanel } from './panel-gm.js';
@@ -1156,172 +1151,22 @@ export class PanelManager {
                             // Handle quantity logic for stackable items
                             const hasQuantity = sourceItem.system.quantity != null;
                             
-                            // Check if we have direct permission to modify both actors
-                            const hasSourcePermission = sourceActor.isOwner;
-                            const hasTargetPermission = actor.isOwner;
-
                             const { selectTransferQuantityWithTool } = await import('./window-transfer-tool.js');
                             const selectedQuantity = await selectTransferQuantityWithTool({
                                 sourceActor,
                                 targetActor: actor,
                                 item: sourceItem
                             });
-                            
                             if (selectedQuantity <= 0) return; // User cancelled
-                            
-                            if (!hasSourcePermission || !hasTargetPermission) {
-                                // Prepare transfer data
-                                const transferId = `transfer_${Date.now()}`;
-                                const transferData = {
-                                    id: transferId,
-                                    sourceActorId: sourceActor.id,
-                                    targetActorId: actor.id,
-                                    itemId: sourceItem.id,
-                                    itemName: sourceItem.name,
-                                    quantity: selectedQuantity,
-                                    hasQuantity: hasQuantity,
-                                    isPlural: selectedQuantity > 1,
-                                    sourceActorName: getActorDisplayName(sourceActor),
-                                    targetActorName: actor.name,
-                                    status: 'pending',
-                                    timestamp: Date.now(),
-                                    sourceUserId: game.user.id
-                                };
-                                
-                                const gmApprovalRequired = game.settings.get(MODULE.ID, 'transfersGMApproves');
 
-                                // RECORD THE OFFER on the source actor before
-                                // anyone is invited to accept it — the receiver
-                                // owns the target and can forge anything that
-                                // lives there or on the card, but not this.
-                                // See manager-transfer-request.js. This path is
-                                // a second copy of the one in transfer-utils.js
-                                // and has to stay in step with it; the offer is
-                                // the newest thing they both have to do.
-                                const offered = await offerItemTransfer({
-                                    transferId, sourceActor, targetActor: actor,
-                                    item: sourceItem, quantity: selectedQuantity
-                                });
-                                if (!offered) return;
-
-                                // Sender: request sent message
-                                await transferRequestSender({
-                                    targetActorName: actor.name,
-                                    itemName: sourceItem.name,
-                                    quantity: selectedQuantity,
-                                    hasQuantity: !!hasQuantity,
-                                    isPlural: selectedQuantity > 1,
-                                    waitingOn: gmApprovalRequired ? "Waiting for GM approval." : "Waiting for receiver to accept.",
-                                    speaker: { alias: "System" },
-                                    whisper: [game.user.id],
-                                    flags: {
-                                        transferId,
-                                        type: 'transferRequest',
-                                        isTransferSender: true,
-                                        data: transferData
-                                    }
-                                });
-                                
-                                if (gmApprovalRequired) {
-                                    // GM: approval request with Approve/Deny buttons
-                                    const gmUsers = game.users.filter(u => u.isGM);
-                                    if (gmUsers.length > 0) {
-                                        // A player cannot whisper on somebody
-                                        // else's behalf, so a GM posts it —
-                                        // which needs one to be ONLINE, not
-                                        // merely to exist.
-                                        if (!game.user.isGM) {
-                                            if (gmUsers.some(user => user.active)) {
-                                                await postGmCard('transferRequest', {
-                                                    sourceActorId: sourceActor.id,
-                                                    sourceActorName: `${getActorDisplayName(sourceActor)} (${game.user.name})`,
-                                                    targetActorId: actor.id,
-                                                    targetActorName: actor.name,
-                                                    itemId: sourceItem.id,
-                                                    itemName: sourceItem.name,
-                                                    quantity: selectedQuantity,
-                                                    hasQuantity: !!hasQuantity,
-                                                    isPlural: selectedQuantity > 1,
-                                                    isGMApproval: true,
-                                                    transferId,
-                                                    receiverIds: gmUsers.map(u => u.id),
-                                                    transferData
-                                                });
-                                            }
-                                        } else {
-                                            await transferRequestGMApproval({
-                                                sourceActorName: `${getActorDisplayName(sourceActor)} (${game.user.name})`,
-                                                targetActorName: actor.name,
-                                                itemName: sourceItem.name,
-                                                quantity: selectedQuantity,
-                                                hasQuantity: !!hasQuantity,
-                                                isPlural: selectedQuantity > 1,
-                                                transferId,
-                                                speaker: { alias: "System Transfer" },
-                                                whisper: gmUsers.map(u => u.id),
-                                                flags: {
-                                                    transferId,
-                                                    type: 'transferRequest',
-                                                    isGMApproval: true,
-                                                    data: transferData
-                                                }
-                                            });
-                                        }
-                                    }
-                                } else {
-                                    // Receiver: actionable message (with Accept/Reject buttons) - only if GM approval NOT required
-                                    const targetUsers = game.users.filter(u => !u.isGM && actor.ownership[u.id] >= CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER);
-                                    if (targetUsers.length > 0) {
-                                        // A player cannot whisper on somebody
-                                        // else's behalf, so a GM posts it —
-                                        // which needs one to be ONLINE, not
-                                        // merely to exist.
-                                        if (!game.user.isGM) {
-                                            if (gmUsers.some(user => user.active)) {
-                                                await postGmCard('transferRequest', {
-                                                    sourceActorId: sourceActor.id,
-                                                    sourceActorName: getActorDisplayName(sourceActor),
-                                                    targetActorId: actor.id,
-                                                    targetActorName: actor.name,
-                                                    itemId: sourceItem.id,
-                                                    itemName: sourceItem.name,
-                                                    quantity: selectedQuantity,
-                                                    hasQuantity: !!hasQuantity,
-                                                    isPlural: selectedQuantity > 1,
-                                                    isTransferReceiver: true,
-                                                    transferId,
-                                                    receiverIds: targetUsers.map(u => u.id),
-                                                    transferData
-                                                });
-                                            }
-                                        } else {
-                                            await transferRequestReceiver({
-                                                sourceActorName: getActorDisplayName(sourceActor),
-                                                targetActorName: actor.name,
-                                                itemName: sourceItem.name,
-                                                quantity: selectedQuantity,
-                                                hasQuantity: !!hasQuantity,
-                                                isPlural: selectedQuantity > 1,
-                                                transferId,
-                                                speaker: { alias: "System" },
-                                                whisper: targetUsers.map(u => u.id),
-                                                flags: {
-                                                    transferId,
-                                                    type: 'transferRequest',
-                                                    isTransferReceiver: true,
-                                                    targetUsers: targetUsers.map(u => u.id),
-                                                    data: transferData
-                                                }
-                                            });
-                                        }
-                                    }
-                                }
-                                // Do not execute transfer yet - wait for button clicks
-                                return;
-                            } else {
-                                await TransferUtils.executeTransferWithPermissions(sourceActor, actor, sourceItem, selectedQuantity, hasQuantity);
-                                return;
-                            }
+                            // One entry point picks the route: direct, a give
+                            // into the party, or a hand-over the receiver
+                            // accepts in a dialog.
+                            await TransferUtils.executeTransfer({
+                                sourceActor, targetActor: actor, item: sourceItem,
+                                quantity: selectedQuantity, hasQuantity
+                            });
+                            return;
                         } else {
                             // Content arriving from outside a character —
                             // a compendium document, a world item, a drag out

@@ -455,10 +455,12 @@ Two ways, and they do the same thing.
   **Transfer**. Your own character is listed but cannot be chosen.
 - Or open the Party tab and drag the item onto a party member's card.
 
-What happens next depends on **GM Approves Transfers**, which is the GM's setting for the whole world.
-With it on, the request goes to the GM, who approves or denies it, and then to the recipient, who
-accepts or rejects. Chat cards carry each step, and a request that nobody answers expires after
-**Transfer Request Timeout**. With it off, characters you have permission over move things directly.
+Handing something to a character you own moves it at once. Handing it to somebody else's character
+asks first. If **GM Approves Transfers** is on -- the GM's setting for the whole world -- the GM
+approves or denies it in a dialog; then the receiving player gets an Accept / Decline dialog on their
+own screen. You see a toast while you wait and another with the answer, and one chat card records how
+it ended. The receiving player has to be online, and anyone who doesn't answer within **Transfer
+Request Timeout** counts as a no. Sending to the party's shared stash never waits for anyone to accept.
 
 Coins work slightly differently. The send arrow on a currency row opens the same picker, but the move
 needs write access to both characters -- so a GM can send coins from anyone to anyone, and a player
@@ -478,7 +480,8 @@ magnifying glass goes back to the character's own items. Adding something switch
 will hold it, so you land on the new row rather than on whichever tab you happened to leave open.
 
 **Let Players Use Compendiums** is the GM's setting and has four positions: off, look only, ask the GM
--- where adding sends a request to approve or deny -- and add freely. The GM can always search and add.
+-- where adding asks the GM, who gets an Approve / Deny dialog while you wait and are told either
+way -- and add freely. The GM can always search and add.
 
 The tickbox directly under the search box, **Clear search and keep open on add**, decides what happens
 after you add something: leave it ticked to stay in search and add several things, untick it to go back

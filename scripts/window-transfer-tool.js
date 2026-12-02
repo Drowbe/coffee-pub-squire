@@ -138,7 +138,6 @@ export class TransferToolWindow extends BlacksmithToolWindowBaseV2 {
         item = null,
         currency = null,
         targetActor = null,
-        requestedQuantity = 1,
         onSubmit = null,
         onClose = null,
         ...options
@@ -155,12 +154,11 @@ export class TransferToolWindow extends BlacksmithToolWindowBaseV2 {
         );
         super(opts);
 
-        this.mode = ['approval', 'currency'].includes(mode) ? mode : 'item';
+        this.mode = mode === 'currency' ? 'currency' : 'item';
         this.sourceActor = sourceActor;
         this.item = item;
         this.currency = currency;
         this.targetActor = targetActor;
-        this.requestedQuantity = Math.max(1, Number(requestedQuantity) || 1);
         this.onSubmit = onSubmit;
         this.onClose = onClose;
         this._busy = false;
@@ -181,7 +179,7 @@ export class TransferToolWindow extends BlacksmithToolWindowBaseV2 {
         // so a list whose row is not the checked one reports no selection and
         // `recipient` takes the first list that has one.
         this.recipientLists = [];
-        if (!this.targetActor && this.mode !== 'approval') {
+        if (!this.targetActor) {
             const inputName = `${this.id}-recipient`;
             const recipients = actorRecipients(this.sourceActor);
             const groups = [
@@ -222,7 +220,6 @@ export class TransferToolWindow extends BlacksmithToolWindowBaseV2 {
     }
 
     get title() {
-        if (this.mode === 'approval') return 'Item Transfer Request';
         if (this.mode === 'currency') return `Send ${this.currency?.name ?? 'Coins'}`;
         return 'Transfer Item';
     }
@@ -243,7 +240,7 @@ export class TransferToolWindow extends BlacksmithToolWindowBaseV2 {
     }
 
     get canSubmit() {
-        return !this._busy && (this.mode === 'approval' || Boolean(this.recipient));
+        return !this._busy && Boolean(this.recipient);
     }
 
     async getData() {
@@ -259,13 +256,11 @@ export class TransferToolWindow extends BlacksmithToolWindowBaseV2 {
             : null;
         const bodyContent = await renderTemplate(TRANSFER_TOOL_TEMPLATE, {
             mode: this.mode,
-            isApproval: this.mode === 'approval',
             isCurrency: this.mode === 'currency',
             subjectName: subject?.name || 'Unknown',
             subjectImg: subject?.img || subject?.src || DEFAULT_IMAGE,
             sourceName: this.sourceActor?.name || game.user?.name || '',
             fixedRecipient,
-            requestedQuantity: this.requestedQuantity,
             recipientGroups: (this.recipientLists ?? []).map(group => ({
                 label: group.label,
                 icon: group.icon,
@@ -274,7 +269,7 @@ export class TransferToolWindow extends BlacksmithToolWindowBaseV2 {
             })),
             // Nobody eligible is on the scene: said once, rather than repeated
             // as an empty state inside each of two sections.
-            noRecipients: !this.targetActor && this.mode !== 'approval' && !(this.recipientLists ?? []).length,
+            noRecipients: !this.targetActor && !(this.recipientLists ?? []).length,
             quantityHtml: this.quantitySplit?.html || ''
         });
 
@@ -284,12 +279,12 @@ export class TransferToolWindow extends BlacksmithToolWindowBaseV2 {
             showToolFooter: true,
             toolFooterLeft: `
                 <button type="button" class="blacksmith-window-btn-secondary" data-action="cancel">
-                    <i class="fa-solid fa-xmark"></i> ${this.mode === 'approval' ? 'Decline' : 'Cancel'}
+                    <i class="fa-solid fa-xmark"></i> Cancel
                 </button>`,
             toolFooterRight: `
                 <button type="button" class="blacksmith-window-btn-primary" data-action="submit" ${this.canSubmit ? '' : 'disabled'}>
-                    <i class="fa-solid ${this.mode === 'approval' ? 'fa-check' : (this.mode === 'currency' ? 'fa-coins' : 'fa-right-left')}"></i>
-                    ${this.mode === 'approval' ? 'Accept' : (this.mode === 'currency' ? 'Send' : 'Transfer')}
+                    <i class="fa-solid ${this.mode === 'currency' ? 'fa-coins' : 'fa-right-left'}"></i>
+                    ${this.mode === 'currency' ? 'Send' : 'Transfer'}
                 </button>`
         };
     }
@@ -365,29 +360,6 @@ export async function openCurrencyTransferTool({ denomination, denominationName,
     });
     await app.render(true);
     return app;
-}
-
-export async function showTransferApprovalTool(options = {}) {
-    return new Promise(async (resolve, reject) => {
-        let settled = false;
-        const finish = value => {
-            if (settled) return;
-            settled = true;
-            resolve(value);
-        };
-
-        try {
-            const app = new TransferToolWindow({
-                ...options,
-                mode: 'approval',
-                onSubmit: async () => finish(true),
-                onClose: () => finish(false)
-            });
-            await app.render(true);
-        } catch (error) {
-            reject(error);
-        }
-    });
 }
 
 export async function selectTransferQuantityWithTool({ sourceActor, targetActor, item }) {

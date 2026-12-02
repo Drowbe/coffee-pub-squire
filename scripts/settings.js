@@ -591,7 +591,7 @@ export const registerSettings = function() {
     // ---------- Transfers - GM Approves ----------
     game.settings.register(MODULE.ID, 'transfersGMApproves', {
         name: 'GM Approves Transfers',
-        hint: 'If true, the GM must approve transfers of items and artifacts to another user',
+        hint: 'When a player hands an item to a character they do not own, the GM approves it in a dialog before the receiver is asked to accept.',
         scope: 'world',
         config: true,
         type: Boolean,
@@ -601,7 +601,7 @@ export const registerSettings = function() {
     // ---------- Transfers - Timeout ----------
     game.settings.register(MODULE.ID, 'transferTimeout', {
         name: 'Transfer Request Timeout (seconds)',
-        hint: 'How long transfer requests remain valid before automatically expiring',
+        hint: 'How long the GM and the receiver each have to answer a transfer dialog. An unanswered dialog closes itself and counts as no.',
         scope: 'world',
         config: true,
         type: Number,

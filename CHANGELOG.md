@@ -20,6 +20,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Every item transfer now ends in Blacksmith's `inventory.transferItem`, and stacks merge.** Sending 10 arrows to someone who already has 18 leaves one row of 28 rather than two rows of Arrows. Blacksmith locks both actors, re-checks the quantity against the live item at the moment of writing, and rolls back if the source can't be reduced. Squire still owns everything around the move: who may ask, the windows, the cards.
   - The move used to exist three times, as `_completeItemTransfer` on the transfer utilities, the panel manager and the party panel, plus the GM-side copy. The two panel copies are gone. They now go through `TransferUtils.executeTransferWithPermissions`, and every move goes through one `moveItem` helper.
 
+- **Item and ammunition requests ask the GM in a dialog, not a chat card.** A player on the "Ask the GM" compendium setting, or clicking their own empty quiver, used to whisper the GM a card with Approve and Deny on it. In a busy log those got missed, and the player was left waiting with no sign that anything was pending. The GM now gets a Blacksmith dialog with Approve and Deny. The player sees a "Waiting for the GM…" toast and then the answer.
+  - The chat card is now only the record: Approved, Denied or Failed, whispered to the player and the GMs.
+  - Closing the dialog counts as Deny. After two minutes, the same as a build-change request, the dialog closes itself, which also counts as Deny; the player is told it timed out and the GM sees a toast saying nobody answered.
+  - The GM's client re-reads everything from the documents: the item's name and source, and what the weapon actually needs. A player who restocked while the dialog was open gets "no longer needs" instead of a second quiver.
+  - Several requests at once stack: each is its own dialog, and answering the top one shows the next.
+  - Build-change approval uses the same dialog code, so all three ask the GM the same way.
+  - **Request cards already in chat when you update stop working.** Their buttons do nothing now, so the player has to ask again.
+
+- **Handing an item to another player is a dialog on their screen now, not a card in chat.** Players kept missing Accept/Reject cards among everything else in chat, so a transfer could sit unanswered with nobody aware of it. Now, when you send something to a character you don't own:
+  1. If **GM Approves Transfers** is on, the GM gets an Approve / Deny dialog.
+  2. The receiving player gets an Accept / Decline dialog on their own screen.
+  3. The item moves, and **one** chat card records how it ended. Before, one transfer posted a waiting card, a GM card, a receiver card and a completion card.
+  - You see a "Waiting…" toast while it's out, and a toast with the answer. The transfer window closes as soon as you press Transfer, so you never wait inside it.
+  - **The receiving player has to be online.** If they aren't, you're told so at once, rather than a card sitting in the log until it expires.
+  - **Each dialog closes itself after Transfer Request Timeout**, and an unanswered dialog counts as no. If the receiver disconnects mid-dialog, the transfer stops at once with a card saying so.
+  - **A character no player owns** (an NPC) is answered by the GM's approval; nobody else is asked.
+  - The receiver is the player that character is assigned to, or else its first online owner.
+  - Several dialogs at once are nudged down and to the right of each other, so a pile of three doesn't look like one. Item, ammunition and build approvals get this too.
+  - **Needs Coffee Pub Blacksmith 14.8.0**, for its new way of asking one specific player. On an older Blacksmith, handing to another player's character is refused with a toast. Transfers between characters you own, and sends into the party's stash, still work.
+  - Removed with the cards: the offer / accept / withdraw requests, the offer flag on the giving character, the Approve/Deny and Accept/Reject card buttons, the sender's waiting card, and the transfer window's unused "approval" mode. Both drop handlers, on the party panel and the tray, now go through one entry point instead of each building the old request flow itself.
+  - **Transfer request cards already in chat stop working.** Their buttons do nothing now; send the item again. Old offers left in the `pendingTransfers` flag on characters are no longer read and do nothing.
+
 ### Fixed
 
 - **A give that went through the GM posted no card.** When a player dropped an item on someone they didn't own and the GM carried it out, the item moved and nobody was told. The Transfer Complete card now goes out on that path too.

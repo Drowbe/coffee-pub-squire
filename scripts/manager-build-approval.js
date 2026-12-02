@@ -31,6 +31,7 @@
 import { MODULE } from './const.js';
 import { getBlacksmith, showSquireToast } from './helpers.js';
 import { buildSummary } from './utility-builds.js';
+import { askGMToApprove, APPROVAL_TIMEOUT_MS } from './manager-gm-approval.js';
 
 /** The op name. Module-prefixed, as `gmRequest` requires. */
 const OP = `${MODULE.ID}.build-approval`;
@@ -115,29 +116,15 @@ export function registerBuildApproval() {
                 .find(entry => entry?.id === payload?.buildId);
             if (!build) return { ok: false, code: 'NO_BUILD' };
 
-            const costume = build.mode === 'costume';
-
-            // `wait`, not `confirm`: Approve and Deny are two peers, and a
-            // confirm's Cancel would read as "not now" rather than "no".
-            const answer = await blacksmith.dialog.wait({
-                title: costume ? 'Costume Change' : 'Build Change',
-                content: describe(actor, build)
-                    + `<p><em>${foundry.utils.escapeHTML(user.name)} is asking.</em></p>`,
-                buttons: [
-                    { action: 'deny', label: 'Deny', icon: 'fa-solid fa-circle-xmark', destructive: true },
-                    { action: 'approve', label: 'Approve', icon: 'fa-solid fa-circle-check', default: true }
-                ]
+            const decision = await askGMToApprove({
+                title: build.mode === 'costume' ? 'Costume Change' : 'Build Change',
+                content: describe(actor, build),
+                user
             });
 
-            // The pressed button is on `value`. `action` is only ever one of
-            // submit / cancel / close, so reading the decision off it would make
-            // every answer look the same.
-            //
-            // Dismissing resolves rather than rejecting, and lands here as
-            // neither button — which is a denial. That is the right fail-safe:
-            // an unanswered request must not become an approved one, and the
-            // player is told so instead of waiting on a dialog that is gone.
-            return { ok: true, approved: answer?.value === 'approve' };
+            // Dismissing the dialog arrives as `denied`, which is the right
+            // fail-safe: an unanswered request must not become an approved one.
+            return { ok: true, approved: decision === 'approved' };
         }
     });
 
@@ -178,7 +165,7 @@ export async function askToApply(actor, build) {
         buildId: build.id
         // No user id. The envelope carries a verified one; putting a second,
         // claimed one in the payload is exactly the step that makes it forgeable.
-    }, { timeout: 120000 });
+    }, { timeout: APPROVAL_TIMEOUT_MS });
 
     if (result?.ok && result.approved) return true;
 

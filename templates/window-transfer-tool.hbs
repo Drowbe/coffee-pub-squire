@@ -1,4 +1,4 @@
-{{!-- Item / currency transfer, and the GM approval of one.
+{{!-- Item / currency transfer.
 
      Sections, rows, and counts are the shared `.squire-tool-*` components from
      styles/window-tool-shared.css — the same ones the Cleanup window uses.
@@ -13,9 +13,7 @@
             <div class="squire-transfer-kicker">{{#if isCurrency}}Currency{{else}}Item{{/if}}</div>
             <div class="squire-transfer-subject-name">{{subjectName}}</div>
             <div class="squire-transfer-description">
-                {{#if isApproval}}
-                    {{sourceName}} wants to transfer this item.
-                {{else if isCurrency}}
+                {{#if isCurrency}}
                     Hand coins over from {{sourceName}}.
                 {{else}}
                     Transfer from {{sourceName}}.
@@ -28,17 +26,6 @@
         <section class="squire-tool-section">
             <h3><span><i class="fa-solid fa-layer-group"></i> Quantity</span></h3>
             {{{quantityHtml}}}
-        </section>
-    {{/if}}
-
-    {{#if isApproval}}
-        <section class="squire-tool-section">
-            <h3><span><i class="fa-solid fa-right-left"></i> Request</span></h3>
-            <p class="squire-tool-note">
-                <strong>{{sourceName}}</strong> wants to give
-                <strong>{{requestedQuantity}} &times; {{subjectName}}</strong> to
-                <strong>{{fixedRecipient.name}}</strong>.
-            </p>
         </section>
     {{/if}}
 

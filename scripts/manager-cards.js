@@ -109,171 +109,22 @@ function note(text, icon = 'fa-solid fa-circle-info') {
     return [{ part: 'notes', items: [{ icon, text }] }];
 }
 
-/**
- * A yes/no pair of buttons.
- *
- * The affirmative is `primary` and the negative `critical`, and the part places
- * the primary rightmost whatever order it is given in — so Approve/Deny and
- * Accept/Reject sit the same way round on every Squire card without each caller
- * having to remember which comes first.
- */
-function choice(affirmative, negative) {
-    return {
-        part: 'actions',
-        buttons: [
-            { moduleId: MODULE.ID, ...affirmative, variant: 'primary' },
-            { moduleId: MODULE.ID, ...negative, variant: 'critical' }
-        ]
-    };
-}
-
-// ==================================================================
-// ===== RETIRING A CARD ============================================
-// ==================================================================
-
-/**
- * Replace a card's buttons with an outcome band, in place.
- *
- * These cards used to be deleted the moment they were answered, which left
- * whoever pressed the button looking at a gap and the log holding no record of
- * the decision. `update` rewrites the stored composition and the baked content
- * together, which is the reason to use it rather than writing the flag: the
- * baked HTML is what chat search, exports and any client without Blacksmith
- * actually show, so a flag-only write would leave live buttons in the archive
- * for good.
- *
- * A request card is normally authored by the GM — a player reaches one through
- * `executeAsGM` — so a player pressing Accept cannot update it directly. The
- * socket hop is that case, not an optimisation.
- */
-export async function retireCard(message, { text, tone = 'positive', icon = null }) {
-    const doc = (typeof message === 'string') ? game.messages?.get(message) : message;
-    if (!doc) return null;
-
-    if (!doc.canUserModify(game.user, 'update')) {
-        const { retireGmCard } = await import('./manager-gm-cards.js');
-        await retireGmCard(doc.id, { text, tone, icon });
-        return null;
-    }
-    return applyRetire(doc, { text, tone, icon });
-}
-
-/**
- * The write itself, split out so the socket handler runs the same code as a GM
- * pressing the button rather than a second copy of it.
- */
-export async function applyRetire(message, { text, tone = 'positive', icon = null }) {
-    const api = chatCards();
-    if (!api || !message) return null;
-
-    const card = api.getCard(message);
-    if (!card) return null;
-
-    const parts = card.parts.filter((part) => part.part !== 'actions');
-    parts.push({ part: 'band', text, tone, ...(icon ? { icon } : {}) });
-    return api.update(message, { parts });
-}
-
 // ==================================================================
 // ===== TRANSFERS ==================================================
 // ==================================================================
 
-/** Icon and title shared by every ordinary step of a transfer. */
-const TRANSFER_ICON = 'fa-solid fa-people-arrows';
-const TRANSFER_TITLE = 'Transfer Request';
-
-/** Sender's copy: the request has gone out, and this is what it waits on. */
-export function transferRequestSender({ itemName, quantity, hasQuantity, isPlural,
-                                        targetActorName, waitingOn, whisper, speaker, flags }) {
-    return post({
-        type: 'transfer-request',
-        theme: 'green',
-        whisper,
-        speaker,
-        flags,
-        parts: [
-            header(TRANSFER_ICON, TRANSFER_TITLE),
-            prose(sentence(
-                'The request to send ',
-                item({ itemName, quantity, hasQuantity, isPlural }),
-                ' to ', name(targetActorName), ' has been sent.'
-            )),
-            ...note(waitingOn, 'fa-solid fa-hourglass-half')
-        ]
-    });
-}
-
-/** The GM's copy, with the buttons that decide whether it goes any further. */
-export function transferRequestGMApproval({ sourceActorName, targetActorName, itemName,
-                                            quantity, hasQuantity, isPlural, transferId,
-                                            whisper, speaker, flags }) {
-    return post({
-        type: 'transfer-request',
-        theme: 'green',
-        whisper,
-        speaker,
-        flags,
-        parts: [
-            header('fa-solid fa-gavel', 'GM Approval Required'),
-            prose(sentence(
-                name(sourceActorName), ' wants to send ',
-                item({ itemName, quantity, hasQuantity, isPlural }),
-                ' to ', name(targetActorName), '.'
-            )),
-            choice(
-                { action: 'transfer-approve', label: 'Approve', icon: 'fa-solid fa-circle-check', value: transferId },
-                { action: 'transfer-deny', label: 'Deny', icon: 'fa-solid fa-circle-xmark', value: transferId }
-            )
-        ]
-    });
-}
-
-/** The receiver's copy, with the buttons that accept or turn it down. */
-export function transferRequestReceiver({ sourceActorName, targetActorName, itemName,
-                                          quantity, hasQuantity, isPlural, transferId,
-                                          whisper, speaker, flags }) {
-    return post({
-        type: 'transfer-request',
-        theme: 'green',
-        whisper,
-        speaker,
-        flags,
-        parts: [
-            header(TRANSFER_ICON, TRANSFER_TITLE),
-            prose(sentence(
-                name(sourceActorName), ' wants to send ',
-                item({ itemName, quantity, hasQuantity, isPlural }),
-                ' to ', name(targetActorName), '.'
-            )),
-            choice(
-                { action: 'transfer-accept', label: 'Accept', icon: 'fa-solid fa-circle-check', value: transferId },
-                { action: 'transfer-reject', label: 'Reject', icon: 'fa-solid fa-circle-xmark', value: transferId }
-            )
-        ]
-    });
-}
-
 /**
- * The outcome cards below take a `perspective` rather than the three booleans
- * the template branched on.
- *
- * Each of these messages is whispered to exactly the audience its sentence is
- * written for — the sender gets one, the receiver another, the GMs a third — so
- * the card says one thing and every reader of it is the right reader. That is
- * also why none of them carries `readableBy`: the old template gated blocks on
- * `isTransferSender`/`isTransferReceiver` with no else branch, so a reader who
- * was neither saw a card with an empty body. One unconditional sentence per
- * audience removes that failure by construction rather than reproducing it.
+ * The transfer cards are RECORDS. Every question in a transfer is a dialog now
+ * (see `manager-gm-approval.js`); what reaches chat is one card saying how it
+ * ended, whispered to everyone involved at once. So each carries one
+ * third-person sentence that reads correctly for the sender, the receiver and
+ * the GMs alike, and none needs per-reader gating.
  */
-export function transferComplete({ perspective, sourceActorName, targetActorName, itemName,
+export function transferComplete({ sourceActorName, targetActorName, itemName,
                                    quantity, hasQuantity, isPlural, whisper, speaker, flags }) {
     const what = item({ itemName, quantity, hasQuantity, isPlural });
-    const body = {
-        sender: sentence('You have sent ', what, ' to ', name(targetActorName), '.'),
-        receiver: sentence('You have received ', what, ' from ', name(sourceActorName), '.')
-    }[perspective] ?? sentence(
-        'The transfer of ', what, ' has been completed between ',
-        name(sourceActorName), ' and ', name(targetActorName), '.'
+    const body = sentence(
+        name(sourceActorName), ' gave ', what, ' to ', name(targetActorName), '.'
     );
 
     return post({
@@ -285,14 +136,14 @@ export function transferComplete({ perspective, sourceActorName, targetActorName
     });
 }
 
-export function transferRejected({ perspective, title = 'Transfer Rejected', sourceActorName,
+/** `reason` is a string or `sentence()` segments; names in it must be `name()`d. */
+export function transferRejected({ title = 'Transfer Rejected', sourceActorName,
                                    targetActorName, itemName, quantity, hasQuantity, isPlural,
                                    reason, whisper, speaker, flags }) {
     const what = item({ itemName, quantity, hasQuantity, isPlural });
-    const body = {
-        sender: sentence('Your transfer of ', what, ' to ', name(targetActorName), ' was rejected.'),
-        receiver: sentence('You rejected the transfer of ', what, ' from ', name(sourceActorName), '.')
-    }[perspective] ?? sentence('The transfer of ', what, ' was rejected.');
+    const body = sentence(
+        name(sourceActorName), ' did not give ', what, ' to ', name(targetActorName), '.'
+    );
 
     return post({
         type: 'transfer-rejected',
@@ -324,15 +175,13 @@ export function transferFailed({ reason, whisper, speaker }) {
     });
 }
 
-export function transferExpired({ perspective, sourceActorName, targetActorName, itemName,
+export function transferExpired({ sourceActorName, targetActorName, itemName,
                                   quantity, hasQuantity, isPlural, whisper, speaker, flags }) {
     const what = item({ itemName, quantity, hasQuantity, isPlural });
-    const body = {
-        sender: sentence('Your transfer request to send ', what, ' to ', name(targetActorName), ' has expired.'),
-        receiver: sentence('The transfer request to receive ', what, ' from ', name(sourceActorName), ' has expired.'),
-        gm: sentence('The transfer request for ', what, ' between ', name(sourceActorName),
-                     ' and ', name(targetActorName), ' has expired.')
-    }[perspective] ?? 'The transfer request has expired and was automatically rejected.';
+    const body = sentence(
+        'Nobody answered in time, so ', name(sourceActorName), ' did not give ', what,
+        ' to ', name(targetActorName), '.'
+    );
 
     return post({
         type: 'transfer-expired',
@@ -374,29 +223,6 @@ export function itemAcquired({ icon, title, actorName, itemName, userName, speak
 // ===== AMMUNITION REQUESTS ========================================
 // ==================================================================
 
-export function ammoRequest({ requesterName, ammoLabel, weaponName, actorName, quantity,
-                              whisper, speaker, flags }) {
-    return post({
-        type: 'ammo-request',
-        theme: 'green',
-        whisper,
-        speaker,
-        flags,
-        parts: [
-            header('fa-solid fa-quiver', 'Ammunition Request'),
-            prose(sentence(
-                name(requesterName), ' is out of ', name(ammoLabel), ' for ',
-                name(weaponName), ' on ', name(actorName), '.'
-            )),
-            ...note(sentence('Approving adds ', String(quantity), '.'), 'fa-solid fa-circle-plus'),
-            choice(
-                { action: 'ammo-approve', label: 'Approve', icon: 'fa-solid fa-circle-check' },
-                { action: 'ammo-deny', label: 'Deny', icon: 'fa-solid fa-circle-xmark' }
-            )
-        ]
-    });
-}
-
 export function ammoApproved({ actorName, quantity, ammoLabel, whisper, speaker }) {
     return post({
         type: 'ammo-approved',
@@ -433,31 +259,6 @@ export function ammoFailed({ reason, whisper, speaker }) {
 // ==================================================================
 // ===== COMPENDIUM REQUESTS ========================================
 // ==================================================================
-
-export function compendiumRequest({ requesterName, itemName, itemType, actorName, sourceLabel,
-                                    whisper, speaker, flags }) {
-    return post({
-        type: 'compendium-request',
-        theme: 'green',
-        whisper,
-        speaker,
-        flags,
-        parts: [
-            header('fa-solid fa-book-open-cover', 'Item Request'),
-            prose(sentence(
-                name(requesterName), ' wants to add ', name(itemName),
-                itemType ? [' (', { literal: String(itemType) }, ')'] : '',
-                ' to ', name(actorName), '.'
-            )),
-            ...note(sourceLabel ? sentence('From ', { literal: String(sourceLabel) }, '.') : null,
-                    'fa-solid fa-book'),
-            choice(
-                { action: 'compendium-approve', label: 'Approve', icon: 'fa-solid fa-circle-check' },
-                { action: 'compendium-deny', label: 'Deny', icon: 'fa-solid fa-circle-xmark' }
-            )
-        ]
-    });
-}
 
 export function compendiumApproved({ itemName, actorName, whisper, speaker }) {
     return post({
