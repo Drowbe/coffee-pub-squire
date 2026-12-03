@@ -115,10 +115,12 @@ else; permission checks and domain rules are the calling module's, so they all l
      the target, since then the GM *is* the receiver;
   2. the receiver's Accept / Decline dialog, on their own screen, via `gmRequest.askUser` (Blacksmith
      14.8.0). The receiver is the player assigned to the character, else its first online owner; if it
-     has player owners and none are online, the request is refused up front;
+     has player owners and none are online — or the one asked disconnects (`USER_NOT_ACTIVE`) — the GM
+     gets one Accept / Decline dialog and answers on their behalf, in place of steps 1 and 2;
   3. `performTransfer`, then one record card.
 
-  Each dialog gets `transferTimeout` and closes itself when it runs out, which counts as no.
+  Each dialog gets `transferTimeout`, shows it counting down, and when it runs out closes itself and
+  opens a "Request Timed Out" notice in its place; an unanswered dialog counts as no.
 
 **Why the receiver needs no proof.** When the receiver answered from a chat card, they were a player
 asking a GM to move an item off somebody else's character, so the offer had to be recorded on the
@@ -188,5 +190,5 @@ Actors resolve by **uuid**, never id: an unlinked token's actor shares the base 
 
 - **v13**: Native DOM (`querySelector`, `addEventListener`, `innerHTML`); clone-before-listener pattern to avoid duplicates.
 - **No socketlib**: everything the GM has to do goes through Blacksmith's `gmRequest` (player → GM) and `gmRequest.askUser` (GM → player).
-- **Timeouts**: transfer dialogs close themselves through `trackModuleTimeout` in `manager-gm-approval.js`; nothing in the panel tracks a transfer.
+- **Timeouts**: transfer dialogs count down (`trackModuleInterval`) and close themselves (`trackModuleTimeout`) in `manager-gm-approval.js`; nothing in the panel tracks a transfer.
 - **Health overlay**: Same Handlebars helper `healthOverlayHeight` as character panel (registered in panel-character.js).

@@ -1,7 +1,7 @@
 import { MODULE } from './const.js';
 import { showSquireToast, getBlacksmith } from './helpers.js';
 import { ammoApproved, ammoDenied, ammoFailed, name, sentence } from './manager-cards.js';
-import { askGMToApprove, APPROVAL_TIMEOUT_MS } from './manager-gm-approval.js';
+import { askGMToApprove, itemSummary, APPROVAL_TIMEOUT_MS } from './manager-gm-approval.js';
 
 /** The restock op. Module-prefixed, as `gmRequest` requires. */
 const OP_AMMO = `${MODULE.ID}.ammo-request`;
@@ -628,8 +628,9 @@ export class StatblockUtility {
 
         const decision = await askGMToApprove({
             title: 'Ammunition Request',
-            content: `<p><strong>${escape(actor.name)}</strong> is out of <strong>${escape(ammoLabel)}</strong> `
-                + `for <strong>${escape(weapon.name)}</strong>.</p><p>Approving adds ${quantity}.</p>`,
+            content: itemSummary({ img: weapon.img, name: weapon.name, detail: `Out of ${ammoLabel}` })
+                + `<p><strong>${escape(actor.name)}</strong> is out of ammunition for this. `
+                + `Approving adds ${quantity} ${escape(ammoLabel)}.</p>`,
             user
         });
         if (decision === 'expired') return { ok: false, code: 'EXPIRED' };

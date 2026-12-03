@@ -18,6 +18,10 @@
 //                   through Blacksmith's `gmRequest.askUser`
 //                3. the move, then ONE record card
 //
+//              When nobody who could accept is online — before the question
+//              or by leaving in the middle of it — the GM gets one Accept /
+//              Decline dialog instead, and answers on the receiver's behalf.
+//
 // Every question is a dialog and every card is a record. That is the point of
 // the design: the receiver's Accept used to be a button on a whispered card,
 // and in a busy log players simply did not see it.
@@ -44,7 +48,7 @@ import { getBlacksmith, getTransferBlocker, showSquireToast, moveItem, getActorD
 import {
     transferFailed, transferComplete, transferRejected, transferExpired, name, sentence
 } from './manager-cards.js';
-import { askGMToApprove, decide } from './manager-gm-approval.js';
+import { askGMToApprove, decide, itemSummary, decisionNote } from './manager-gm-approval.js';
 
 /** Op names. Module-prefixed, as `gmRequest` requires. */
 const OP_GIVE = `${MODULE.ID}.transferGive`;
@@ -86,7 +90,11 @@ function transferTimeoutMs() {
  *
  * The player that character is assigned to, if they are online; otherwise the
  * first online owner. A character with no player owner at all is the GM's, and
- * the GM's own approval answers for it.
+ * the GM's own approval answers for it. A character whose players are all
+ * offline is answered by the GM too, on their behalf.
+ *
+ * Pure reads of who owns what and who is online, so the sender's client can
+ * call it as well, to word its "Waiting…" toast.
  *
  * @returns {{user: User}|{offline: true}|{gm: true}}
  */
@@ -101,12 +109,19 @@ function pickReceiver(targetActor) {
     return chosen ? { user: chosen } : { offline: true };
 }
 
-/** "10 Arrows" or "Longbow", for a dialog. Escaped. */
-function describeItem(itemName, quantity, stackable) {
-    const escaped = foundry.utils.escapeHTML(itemName);
-    return stackable && quantity > 1
-        ? `<strong>${quantity} × ${escaped}</strong>`
-        : `<strong>${escaped}</strong>`;
+/**
+ * The offer, as both dialogs show it: the item at the top, then who is giving
+ * it to whom. Every name is escaped here.
+ */
+function offerContent({ img, itemName, quantity, stackable, sourceName, targetName }) {
+    const escape = foundry.utils.escapeHTML;
+    return itemSummary({
+        img,
+        name: itemName ?? 'An item',
+        detail: stackable ? `Quantity: ${quantity}` : null
+    })
+        + `<p><strong>${escape(sourceName ?? 'Someone')}</strong> wants to give this to `
+        + `<strong>${escape(targetName ?? 'you')}</strong>.</p>`;
 }
 
 /**
@@ -221,7 +236,6 @@ async function answerHandOver(payload, user) {
     const receiver = pickReceiver(targetActor);
     const targetName = getActorDisplayName(targetActor);
     const sourceName = getActorDisplayName(sourceActor);
-    if (receiver.offline) return { ok: false, code: 'RECEIVER_OFFLINE', receiverName: targetName };
 
     const blacksmith = getBlacksmith();
     if (receiver.user && typeof blacksmith?.gmRequest?.askUser !== 'function') {
@@ -240,17 +254,64 @@ async function answerHandOver(payload, user) {
         speaker: { alias: 'System' }
     };
 
-    // 1. The GM. Asked when the world wants it, and always when no player owns
-    //    the target: then the GM is the receiver, and this is their answer.
-    if (game.settings.get(MODULE.ID, 'transfersGMApproves') || receiver.gm) {
+    const escape = foundry.utils.escapeHTML;
+    const offer = offerContent({
+        img: item.img, itemName: item.name, quantity, stackable, sourceName, targetName
+    });
+
+    // The GM answering FOR the receiver: no player owns the target, or none of
+    // its players is online, or the one asked left mid-question. One dialog,
+    // which is the approval too — asking a GM to approve and then to accept
+    // the same thing would be the same question twice.
+    const answerForReceiver = async (why) => {
         const decision = await askGMToApprove({
             title: 'Item Transfer',
-            content: `<p><strong>${foundry.utils.escapeHTML(sourceName)}</strong> wants to give `
-                + `${describeItem(item.name, quantity, stackable)} to `
-                + `<strong>${foundry.utils.escapeHTML(targetName)}</strong>.</p>`,
+            content: offer + (why ? `<p>${why} Accept it on their behalf?</p>` : ''),
             user,
-            timeoutMs
+            timeoutMs,
+            ...(why ? {
+                yes: { action: 'accept', label: 'Accept', icon: 'fa-solid fa-circle-check' },
+                no: { action: 'decline', label: 'Decline', icon: 'fa-solid fa-circle-xmark' }
+            } : {})
         });
+        if (decision === 'expired') {
+            await transferExpired(record);
+            return { ok: false, code: 'NO_ANSWER' };
+        }
+        if (decision !== 'approved') {
+            await transferRejected({
+                ...record,
+                title: why ? 'Transfer Declined' : 'Transfer Denied',
+                reason: why
+                    ? sentence('The GM declined it for ', name(targetName), ', whose player was offline.')
+                    : 'The GM denied it.'
+            });
+            return { ok: true, outcome: why ? 'declined' : 'denied', byGM: true };
+        }
+        return null;
+    };
+
+    const finish = async (extra = {}) => {
+        // The move, against the live item. Failures post their own card.
+        const moved = await performTransfer({
+            sourceActor, targetActor, itemId: item.id, quantity, itemName: item.name, user
+        });
+        if (!moved.ok) return moved;
+
+        await transferComplete(record);
+        return { ok: true, outcome: 'completed', ...extra };
+    };
+
+    // No player owns the target: the GM is the receiver, and this is their answer.
+    if (receiver.gm) return (await answerForReceiver(null)) ?? finish();
+
+    // Nobody who could accept is online: the GM decides for them.
+    const offlineWhy = `<strong>${escape(targetName)}</strong>'s player isn't online.`;
+    if (receiver.offline) return (await answerForReceiver(offlineWhy)) ?? finish({ byGM: true });
+
+    // 1. The GM, when the world wants approval first.
+    if (game.settings.get(MODULE.ID, 'transfersGMApproves')) {
+        const decision = await askGMToApprove({ title: 'Item Transfer', content: offer, user, timeoutMs });
         if (decision === 'expired') {
             await transferExpired(record);
             return { ok: false, code: 'NO_ANSWER' };
@@ -262,45 +323,41 @@ async function answerHandOver(payload, user) {
     }
 
     // 2. The receiver, on their own screen.
-    if (receiver.user) {
-        const answer = await blacksmith.gmRequest.askUser(receiver.user, USER_OP_RECEIVE, {
-            sourceName,
-            targetName,
-            itemName: item.name,
-            itemImg: item.img,
-            quantity,
-            stackable,
-            timeoutMs
-        }, { timeout: timeoutMs });
+    const answer = await blacksmith.gmRequest.askUser(receiver.user, USER_OP_RECEIVE, {
+        sourceName,
+        targetName,
+        itemName: item.name,
+        itemImg: item.img,
+        quantity,
+        stackable,
+        timeoutMs
+    }, { timeout: timeoutMs });
 
-        if (!answer?.ok || answer.expired) {
-            const unanswered = answer?.expired || answer?.code === 'TIMEOUT';
-            if (unanswered) await transferExpired(record);
-            else await transferRejected({
-                ...record,
-                title: 'Transfer Cancelled',
-                reason: answer?.code === 'USER_NOT_ACTIVE'
-                    ? sentence(name(receiver.user.name), ' went offline.')
-                    : sentence(name(receiver.user.name), ' could not be asked.')
-            });
-            return { ok: false, code: unanswered ? 'NO_ANSWER' : 'RECEIVER_FAILED', receiverName: receiver.user.name };
-        }
-
-        if (!answer.accepted) {
-            await transferRejected({ ...record, title: 'Transfer Declined',
-                                     reason: sentence(name(receiver.user.name), ' declined it.') });
-            return { ok: true, outcome: 'declined', receiverName: receiver.user.name };
-        }
+    // They went offline while being asked. Still a hand-over somebody wants
+    // answered, so it goes to the GM like any other offline receiver.
+    if (answer?.code === 'USER_NOT_ACTIVE' || answer?.code === 'USER_NOT_FOUND') {
+        const leftWhy = `<strong>${escape(receiver.user.name)}</strong> went offline before answering.`;
+        return (await answerForReceiver(leftWhy)) ?? finish({ byGM: true });
     }
 
-    // 3. The move, against the live item. Failures post their own card.
-    const moved = await performTransfer({
-        sourceActor, targetActor, itemId: item.id, quantity, itemName: item.name, user
-    });
-    if (!moved.ok) return moved;
+    if (!answer?.ok || answer.expired) {
+        const unanswered = answer?.expired || answer?.code === 'TIMEOUT';
+        if (unanswered) await transferExpired(record);
+        else await transferRejected({
+            ...record,
+            title: 'Transfer Cancelled',
+            reason: sentence(name(receiver.user.name), ' could not be asked.')
+        });
+        return { ok: false, code: unanswered ? 'NO_ANSWER' : 'RECEIVER_FAILED', receiverName: receiver.user.name };
+    }
 
-    await transferComplete(record);
-    return { ok: true, outcome: 'completed' };
+    if (!answer.accepted) {
+        await transferRejected({ ...record, title: 'Transfer Declined',
+                                 reason: sentence(name(receiver.user.name), ' declined it.') });
+        return { ok: true, outcome: 'declined', receiverName: receiver.user.name };
+    }
+
+    return finish();
 }
 
 /**
@@ -312,18 +369,20 @@ async function answerHandOver(payload, user) {
  */
 async function answerReceive(payload, _gm, { timeout } = {}) {
     const escape = foundry.utils.escapeHTML;
-    const img = payload?.itemImg
-        ? `<img src="${escape(payload.itemImg)}" alt="" width="48" height="48" style="float: left; margin: 0 0.5rem 0.5rem 0; border: none;">`
-        : '';
-
     const decision = await decide({
         title: 'Item Offered',
-        content: `<p>${img}<strong>${escape(payload?.sourceName ?? 'Someone')}</strong> wants to give `
-            + `${describeItem(payload?.itemName ?? 'an item', payload?.quantity, payload?.stackable)} to `
-            + `<strong>${escape(payload?.targetName ?? 'you')}</strong>.</p>`,
+        content: offerContent({
+            img: payload?.itemImg,
+            itemName: payload?.itemName,
+            quantity: payload?.quantity,
+            stackable: payload?.stackable,
+            sourceName: payload?.sourceName,
+            targetName: payload?.targetName
+        }),
         yes: { action: 'accept', label: 'Accept', icon: 'fa-solid fa-circle-check' },
         no: { action: 'decline', label: 'Decline', icon: 'fa-solid fa-circle-xmark' },
-        timeoutMs: timeout ?? payload?.timeoutMs ?? 60000
+        timeoutMs: timeout ?? payload?.timeoutMs ?? 60000,
+        expiredContent: decisionNote(`${escape(payload?.sourceName ?? 'The sender')} keeps it, and can offer it again.`)
     });
 
     return { ok: true, accepted: decision === 'yes', expired: decision === 'expired' };
@@ -400,7 +459,6 @@ const REPORTED_IN_CHAT = ['NO_ITEM', 'PACKED_CONTAINER', 'NOT_ENOUGH', 'MOVE_FAI
 
 /** Words for a refusal, naming the receiver where the code is about them. */
 function reasonFor(result) {
-    if (result?.code === 'RECEIVER_OFFLINE') return `${result.receiverName ?? 'Their player'} isn't online to accept it.`;
     if (result?.code === 'RECEIVER_FAILED') return `${result.receiverName ?? 'Their player'} could not be asked.`;
     return REASONS[result?.code] ?? 'The transfer could not be completed.';
 }
@@ -460,9 +518,14 @@ export async function handOverItem({ sourceActor, targetActor, item, quantity })
 
     const targetName = getActorDisplayName(targetActor);
     const stackKey = `${MODULE.ID}-transfer-${item.id}`;
-    const gmFirst = game.settings.get(MODULE.ID, 'transfersGMApproves');
+    const receiver = pickReceiver(targetActor);
+    const waitingFor = receiver.offline
+        ? `${targetName}'s player is offline; asking the GM…`
+        : (receiver.gm || game.settings.get(MODULE.ID, 'transfersGMApproves'))
+            ? 'Waiting for the GM to approve…'
+            : `Waiting for ${targetName} to accept…`;
     showSquireToast(item.name, {
-        subtitle: gmFirst ? 'Waiting for the GM to approve…' : `Waiting for ${targetName} to accept…`,
+        subtitle: waitingFor,
         icon: 'fa-solid fa-hourglass-half',
         image: item.img,
         stackKey
@@ -479,10 +542,13 @@ export async function handOverItem({ sourceActor, targetActor, item, quantity })
     const toast = (subtitle, icon, color) => showSquireToast(item.name, { subtitle, icon, color, image: item.img, stackKey });
 
     if (result?.ok && result.outcome === 'completed') {
-        toast(`${targetName} accepted it.`, 'fa-solid fa-circle-check');
+        toast(result.byGM ? `The GM accepted it for ${targetName}.` : `${targetName} accepted it.`,
+              'fa-solid fa-circle-check');
         return true;
     }
-    if (result?.ok && result.outcome === 'declined') {
+    if (result?.ok && result.outcome === 'declined' && result.byGM) {
+        toast(`The GM declined it for ${targetName}.`, 'fa-solid fa-circle-xmark', '#e05c3c');
+    } else if (result?.ok && result.outcome === 'declined') {
         toast(`${result.receiverName ?? targetName} declined it.`, 'fa-solid fa-circle-xmark', '#e05c3c');
     } else if (result?.ok && result.outcome === 'denied') {
         toast('The GM denied the transfer.', 'fa-solid fa-ban', '#e05c3c');

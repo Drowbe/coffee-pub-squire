@@ -1,0 +1,99 @@
+/* ==========================================================================
+   DECISION DIALOGS
+
+   The yes/no dialogs in `scripts/manager-gm-approval.js`: GM approvals, and a
+   player accepting an item. Blacksmith's dialog.css owns the frame, spacing
+   and buttons; this styles what goes inside:
+
+     - the item being asked about, as a picture with its name beside it
+     - the sentence, in body weight: only the names in it are bold
+     - a footnote saying who asked (Blacksmith's `.blacksmith-tool-hint`)
+     - the time left, as a bar that drains with the time written beside it
+
+   The dialog is given a fixed width in decide(), so the sentence wraps rather
+   than stretching the frame to fit it on one line.
+   ========================================================================== */
+
+.application.squire-decision .window-content {
+    font-weight: var(--blacksmith-font-weight-normal);
+}
+
+.application.squire-decision .window-content strong {
+    font-weight: var(--blacksmith-font-weight-bold);
+}
+
+/* --- The item ----------------------------------------------------------- */
+
+.squire-decision-item {
+    display: flex;
+    align-items: center;
+    gap: var(--blacksmith-space-md);
+    margin-bottom: var(--blacksmith-space-md);
+}
+
+.squire-decision-item img {
+    flex: 0 0 48px;
+    width: 48px;
+    height: 48px;
+    border: 1px solid var(--blacksmith-border-subtle);
+    border-radius: var(--blacksmith-radius-md);
+    object-fit: cover;
+}
+
+.squire-decision-item-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.squire-decision-item-name {
+    font-size: var(--blacksmith-font-size-lg);
+    font-weight: var(--blacksmith-font-weight-bold);
+}
+
+.squire-decision-item-detail {
+    font-size: var(--blacksmith-font-size-sm);
+    color: var(--blacksmith-text-muted);
+}
+
+/* --- Time left ----------------------------------------------------------
+   The row also carries Blacksmith's `.blacksmith-tool-hint`, which supplies the
+   muted colour and small type; "who asked" is a plain hint line. Blacksmith
+   has no countdown component, so the bar is Squire's. */
+
+.squire-decision-timer {
+    display: flex;
+    align-items: center;
+    gap: var(--blacksmith-space-md);
+    margin-top: var(--blacksmith-space-md);
+}
+
+.squire-decision-timer-track {
+    flex: 1 1 auto;
+    height: 4px;
+    border-radius: var(--blacksmith-radius-pill);
+    background: var(--blacksmith-border-subtle);
+    overflow: hidden;
+}
+
+.squire-decision-timer-fill {
+    height: 100%;
+    width: 100%;
+    background: var(--blacksmith-color-brand-accent);
+    transition: width 1s linear;
+}
+
+.squire-decision-timer-label {
+    flex: 0 0 auto;
+    font-variant-numeric: tabular-nums;
+}
+
+/* The last 30 seconds: a GM with a pile of dialogs can see which is about to
+   close on its own. */
+.squire-decision-timer.is-urgent .squire-decision-timer-fill {
+    background: var(--blacksmith-variant-danger-border);
+}
+
+.squire-decision-timer.is-urgent .squire-decision-timer-label {
+    color: var(--blacksmith-variant-danger-border);
+}

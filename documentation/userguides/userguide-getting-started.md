@@ -459,8 +459,10 @@ Handing something to a character you own moves it at once. Handing it to somebod
 asks first. If **GM Approves Transfers** is on -- the GM's setting for the whole world -- the GM
 approves or denies it in a dialog; then the receiving player gets an Accept / Decline dialog on their
 own screen. You see a toast while you wait and another with the answer, and one chat card records how
-it ended. The receiving player has to be online, and anyone who doesn't answer within **Transfer
-Request Timeout** counts as a no. Sending to the party's shared stash never waits for anyone to accept.
+it ended. If the receiving player isn't online, or goes offline before answering, the GM is asked to
+accept or decline on their behalf instead. Each dialog shows how long is left to answer; anyone who
+doesn't answer within **Transfer Request Timeout** counts as a no, and their dialog turns into a
+"Request Timed Out" notice. Sending to the party's shared stash never waits for anyone to accept.
 
 Coins work slightly differently. The send arrow on a currency row opens the same picker, but the move
 needs write access to both characters -- so a GM can send coins from anyone to anyone, and a player

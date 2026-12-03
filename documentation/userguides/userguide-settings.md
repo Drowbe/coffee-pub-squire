@@ -141,7 +141,9 @@ in a dialog before the receiving player is asked to accept. On by default. A tra
 the player owns always happens directly, and so does a send into the party's stash.
 
 **Transfer Request Timeout (seconds)** -- how long you, and then the receiving player, each have to answer
-a transfer dialog. An unanswered dialog closes itself and counts as no.
+a transfer dialog. The dialog counts down; when it reaches zero it turns into a "Request Timed Out"
+notice and counts as no. When the receiving player is offline, the GM answers for them in one dialog
+with the same limit.
 
 ## Gear Builds
 

@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Item and ammunition requests ask the GM in a dialog, not a chat card.** A player on the "Ask the GM" compendium setting, or clicking their own empty quiver, used to whisper the GM a card with Approve and Deny on it. In a busy log those got missed, and the player was left waiting with no sign that anything was pending. The GM now gets a Blacksmith dialog with Approve and Deny. The player sees a "Waiting for the GM…" toast and then the answer.
   - The chat card is now only the record: Approved, Denied or Failed, whispered to the player and the GMs.
-  - Closing the dialog counts as Deny. After two minutes, the same as a build-change request, the dialog closes itself, which also counts as Deny; the player is told it timed out and the GM sees a toast saying nobody answered.
+  - Closing the dialog counts as Deny. The dialog shows how long is left, two minutes the same as a build-change request, and turns red for the last 30 seconds. When it runs out it is replaced by a "Request Timed Out" notice with a Close button, which also counts as Deny; the player is told it timed out.
   - The GM's client re-reads everything from the documents: the item's name and source, and what the weapon actually needs. A player who restocked while the dialog was open gets "no longer needs" instead of a second quiver.
   - Several requests at once stack: each is its own dialog, and answering the top one shows the next.
   - Build-change approval uses the same dialog code, so all three ask the GM the same way.
@@ -33,8 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   2. The receiving player gets an Accept / Decline dialog on their own screen.
   3. The item moves, and **one** chat card records how it ended. Before, one transfer posted a waiting card, a GM card, a receiver card and a completion card.
   - You see a "Waiting…" toast while it's out, and a toast with the answer. The transfer window closes as soon as you press Transfer, so you never wait inside it.
-  - **The receiving player has to be online.** If they aren't, you're told so at once, rather than a card sitting in the log until it expires.
-  - **Each dialog closes itself after Transfer Request Timeout**, and an unanswered dialog counts as no. If the receiver disconnects mid-dialog, the transfer stops at once with a card saying so.
+  - **If the receiving player is offline, the GM answers for them.** The GM gets one Accept / Decline dialog saying the player isn't online, and it stands in for both the approval and the acceptance. The same happens if the receiver disconnects while their dialog is open. Your toast says the GM accepted or declined it on their behalf.
+  - **Each dialog counts down Transfer Request Timeout**, turning red for the last 30 seconds. When it runs out the dialog is replaced by a "Request Timed Out" notice with a Close button, and it counts as no.
   - **A character no player owns** (an NPC) is answered by the GM's approval; nobody else is asked.
   - The receiver is the player that character is assigned to, or else its first online owner.
   - Several dialogs at once are nudged down and to the right of each other, so a pile of three doesn't look like one. Item, ammunition and build approvals get this too.

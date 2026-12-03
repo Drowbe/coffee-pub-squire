@@ -4,7 +4,7 @@ import { ItemAcquisition } from './utility-item-acquisition.js';
 import {
     compendiumApproved, compendiumDenied, compendiumFailed, name, sentence
 } from './manager-cards.js';
-import { askGMToApprove, APPROVAL_TIMEOUT_MS } from './manager-gm-approval.js';
+import { askGMToApprove, itemSummary, APPROVAL_TIMEOUT_MS } from './manager-gm-approval.js';
 
 /** The op name. Module-prefixed, as `gmRequest` requires. */
 const OP = `${MODULE.ID}.item-request`;
@@ -192,8 +192,11 @@ export class CompendiumRequestUtils {
         const source = doc.pack ? game.packs.get(doc.pack)?.title : null;
         const type = doc.type ? (game.i18n.localize(CONFIG.Item?.typeLabels?.[doc.type] ?? '') || doc.type) : '';
 
-        return `<p>Add <strong>${escape(doc.name)}</strong>${type ? ` (${escape(type)})` : ''} `
-            + `to <strong>${escape(actor.name)}</strong>?</p>`
-            + (source ? `<p>From ${escape(source)}.</p>` : '');
+        return itemSummary({
+            img: doc.img,
+            name: doc.name,
+            detail: [type, source].filter(Boolean).join(' · ') || null
+        })
+            + `<p>Add this to <strong>${escape(actor.name)}</strong>?</p>`;
     }
 }
